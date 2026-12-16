@@ -8,6 +8,8 @@
 --     Each plot's FRONT (sign, spawn, hatch pads) faces the road (+Z); its tower + Wall face the
 --     BACK of the hub (-Z), where monsters spawn and walk straight in their own lane.
 --   * Road runs +Z from RedLineZ, Zone1..Zone5 back to back (ZoneLength each), RoadWidth wide.
+--   * Each zone has a guardian den cut into the road edge (odd zones left, even zones right), outside
+--     the running lane and open toward it; GuardianSpawn sits in the den facing the road centre.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -183,7 +185,7 @@ local function buildHub(map: Instance)
 	part(decor, {
 		name = "Plaza",
 		shape = "Cylinder",
-		size = V(0.2, 60, 60),
+		size = V(0.2, math.max(60, W.RoadWidth * 0.85), math.max(60, W.RoadWidth * 0.85)),
 		cf = CFrame.new(0, 0.05, W.RedLineZ - 18) * Rig.CYL_UP,
 		color = C(230, 215, 170),
 		canCollide = false,
@@ -253,8 +255,9 @@ local function buildHub(map: Instance)
 			place(Props.Flower(CFrame.new(x, 0, z), rng), decor)
 		end
 	end
-	for _, x in ipairs({ -30, 30 }) do
-		place(Props.LampPost(CFrame.new(x, 0, W.RedLineZ - 6)), decor)
+	-- lamps flank the road opening (outside the entry runway so the whole road width stays open)
+	for _, sx in ipairs({ -1, 1 }) do
+		place(Props.LampPost(CFrame.new(sx * (roadHalf + 6), 0, W.RedLineZ - 6)), decor)
 	end
 
 	-- visible boundary: hedge along the safe line (except the road gap) + low stone walls
@@ -344,6 +347,53 @@ local function buildTower(plot: Model, O: CFrame, accent: Color3)
 	-- flag on top
 	p({ name = "FlagPole", size = V(0.4, 8, 0.4), cf = V(5.2, FLOOR_TOP + 21, -8.6), color = C(90, 80, 70) })
 	p({ name = "Flag", size = V(4, 2.4, 0.2), cf = V(3.2, FLOOR_TOP + 23.5, -8.6), color = accent })
+
+	-- HP bar anchor (contract: Plot.Tower.HpAnchor). Invisible, above the flag; the UI adorns a
+	-- BillboardGui here. Non-colliding / non-queryable so it never blocks anything.
+	p({
+		name = "HpAnchor",
+		size = V(1, 1, 1),
+		cf = V(0, FLOOR_TOP + 29, -13),
+		transparency = 1,
+		canCollide = false,
+		canQuery = false,
+		canTouch = false,
+		castShadow = false,
+	})
+
+	-- Optional "damaged" look (client/UI may toggle; nothing requires it). Every part starts hidden
+	-- (Transparency 1) and carries attribute DamageStage: 1 = show at <= 50% HP, 2 = show at <= 25% HP /
+	-- TowerDestroyed. To show a part set Transparency to its "ShownTransparency" attribute.
+	local damage = folder("Damage", tower)
+	local function dmg(stage, o)
+		o.transparency = 1
+		o.canCollide = false
+		o.canQuery = false
+		o.canTouch = false
+		o.castShadow = false
+		local d = p(o)
+		d.Parent = damage
+		d:SetAttribute("DamageStage", stage)
+		d:SetAttribute("ShownTransparency", 0)
+		return d
+	end
+	local crack = C(45, 38, 40)
+	dmg(1, { name = "Crack", size = V(0.4, 4, 0.2), cf = CFrame.new(-6, FLOOR_TOP + 2.6, -7.92) * CFrame.Angles(0, 0, 0.5), color = crack })
+	dmg(1, { name = "Crack", size = V(0.4, 3, 0.2), cf = CFrame.new(7, FLOOR_TOP + 3, -7.92) * CFrame.Angles(0, 0, -0.6), color = crack })
+	dmg(1, { name = "Crack", size = V(0.4, 3.5, 0.2), cf = CFrame.new(-3, FLOOR_TOP + 8.5, -24.15) * CFrame.Angles(0, 0, 0.4), color = crack })
+	dmg(2, { name = "Crack", size = V(0.4, 4, 0.2), cf = CFrame.new(4, FLOOR_TOP + 14, -7.95) * CFrame.Angles(0, 0, -0.4), color = crack })
+	dmg(2, { name = "Rubble", size = V(2.2, 1.4, 1.8), cf = CFrame.new(-9, FLOOR_TOP + 0.7, -6) * CFrame.Angles(0.3, 0.6, 0.2), color = stone2 })
+	dmg(2, { name = "Rubble", size = V(1.6, 1, 1.4), cf = CFrame.new(10, FLOOR_TOP + 0.5, -5.5) * CFrame.Angles(0.2, -0.5, 0.4), color = stone })
+	local smokeAt = dmg(2, { name = "SmokeSource", size = V(1, 1, 1), cf = V(0, FLOOR_TOP + 17.5, -11), color = crack })
+	smokeAt:SetAttribute("ShownTransparency", 1)
+	local smoke = Instance.new("Smoke")
+	smoke.Name = "DamageSmoke"
+	smoke.Enabled = false -- toggle Enabled together with the stage-2 parts
+	smoke.Color = C(70, 65, 65)
+	smoke.Opacity = 0.35
+	smoke.RiseVelocity = 6
+	smoke.Size = 6
+	smoke.Parent = smokeAt
 
 	local slots = folder("Slots", tower)
 	for i, pos in ipairs(SLOT_LAYOUT) do
@@ -525,72 +575,107 @@ end
 ----------------------------------------------------------------------
 -- Road zones
 ----------------------------------------------------------------------
+-- Guardian dens: a nook OUTSIDE the running lane, cut into the road edge (alternating left/right),
+-- open toward the road. Den-local frame: X runs along the road, +Z points away from the road
+-- (outward), so LookVector (-Z) faces the road centre. Guardians (~16-21 tall, footprint up to
+-- 26 x 31 studs) sleep with their pivot at DEN.guard studs from the lane edge.
+local DEN = {
+	depth = 38, -- outward from the lane edge (interior)
+	len = 40, -- along the road (interior)
+	wall = 2, -- wall thickness
+	guard = 17, -- guardian pivot distance from the lane edge
+	margin = 8, -- keep zone decor this far from the den
+}
+
+local function zoneStart(index: number): number
+	return W.RedLineZ + (index - 1) * W.ZoneLength
+end
+
+-- side (-1 = left / -X, 1 = right / +X), den centre Z, and the den-local CFrame at the lane edge
+local function denOf(index: number)
+	local side = (index % 2 == 1) and -1 or 1
+	local zc = zoneStart(index) + W.ZoneLength * 0.5
+	local frame = CFrame.new(side * W.RoadWidth / 2, 0, zc) * CFrame.Angles(0, side * math.pi / 2, 0)
+	return side, zc, frame
+end
+
 local ZONE_DECOR = {}
 
-ZONE_DECOR.Meadow = function(decor, z0, L, rng, side)
+-- `spot(a, b, z)`: ground CFrame `a..b` studs outside the lane edge on this side, pushed past the
+-- den when it would land in (or right next to) it. Decor never sits in the running lane.
+ZONE_DECOR.Meadow = function(decor, z0, L, rng, spot)
 	for k = 1, 4 do
-		place(Props.Tree(CFrame.new(side * rng:NextNumber(30, 70), 0, z0 + (k - 0.5) * L / 4 + rng:NextNumber(-8, 8)), rng), decor)
+		place(Props.Tree(spot(10, 50, z0 + (k - 0.5) * L / 4 + rng:NextNumber(-8, 8)), rng), decor)
 	end
 	for _ = 1, 3 do
-		place(Props.Bush(CFrame.new(side * rng:NextNumber(25, 45), 0, z0 + rng:NextNumber(5, L - 5)), rng), decor)
+		place(Props.Bush(spot(5, 25, z0 + rng:NextNumber(5, L - 5)), rng), decor)
 	end
 	for _ = 1, 2 do
-		place(Props.Mushroom(CFrame.new(side * rng:NextNumber(24, 60), 0, z0 + rng:NextNumber(5, L - 5)), rng), decor)
+		place(Props.Mushroom(spot(7, 40, z0 + rng:NextNumber(5, L - 5)), rng), decor)
 	end
 	for _ = 1, 6 do
-		place(Props.Flower(CFrame.new(side * rng:NextNumber(23, 50), 0, z0 + rng:NextNumber(3, L - 3)), rng), decor)
+		place(Props.Flower(spot(3, 30, z0 + rng:NextNumber(3, L - 3)), rng), decor)
 	end
 end
 
-ZONE_DECOR.Frost = function(decor, z0, L, rng, side)
+ZONE_DECOR.Frost = function(decor, z0, L, rng, spot)
 	for k = 1, 3 do
-		place(Props.SnowPine(CFrame.new(side * rng:NextNumber(30, 70), 0, z0 + (k - 0.5) * L / 3 + rng:NextNumber(-10, 10)), rng), decor)
+		place(Props.SnowPine(spot(10, 50, z0 + (k - 0.5) * L / 3 + rng:NextNumber(-10, 10)), rng), decor)
 	end
 	for _ = 1, 3 do
-		place(Props.IceSpike(CFrame.new(side * rng:NextNumber(25, 55), 0, z0 + rng:NextNumber(5, L - 5)), rng), decor)
+		place(Props.IceSpike(spot(8, 35, z0 + rng:NextNumber(5, L - 5)), rng), decor)
 	end
-	place(Props.SnowRock(CFrame.new(side * rng:NextNumber(25, 60), 0, z0 + rng:NextNumber(5, L - 5)), rng), decor)
+	place(Props.SnowRock(spot(6, 40, z0 + rng:NextNumber(5, L - 5)), rng), decor)
 end
 
-ZONE_DECOR.Volcano = function(decor, z0, L, rng, side)
+ZONE_DECOR.Volcano = function(decor, z0, L, rng, spot, side)
 	for _ = 1, 4 do
-		place(Props.LavaRock(CFrame.new(side * rng:NextNumber(25, 65), 0, z0 + rng:NextNumber(5, L - 5)), rng), decor)
+		place(Props.LavaRock(spot(7, 45, z0 + rng:NextNumber(5, L - 5)), rng), decor)
 	end
 	for k = 1, 2 do
-		place(Props.LavaPool(CFrame.new(side * rng:NextNumber(32, 60), 0, z0 + k * L / 3), rng), decor)
+		place(Props.LavaPool(spot(12, 40, z0 + k * L / 3), rng), decor)
 	end
 	if side > 0 then
-		place(Props.Volcano(CFrame.new(95, 0, z0 + L / 2)), decor)
+		place(Props.Volcano(CFrame.new(W.RoadWidth / 2 + 72, 0, z0 + L / 2)), decor)
 	end
 end
 
-ZONE_DECOR.City = function(decor, z0, L, rng, side)
+ZONE_DECOR.City = function(decor, z0, L, rng, _spot, side, denSide, zc)
+	local half = W.RoadWidth / 2
 	for k = 1, 3 do
-		local x = side * (W.RoadWidth / 2 + 18 + rng:NextNumber(0, 20))
-		place(Props.NeonBuilding(CFrame.new(x, 0, z0 + (k - 0.5) * L / 3), rng), decor)
+		local z = z0 + (k - 0.5) * L / 3
+		local off = 18 + rng:NextNumber(0, 20)
+		if side == denSide and math.abs(z - zc) < DEN.len / 2 + DEN.margin + 11 then
+			off = DEN.depth + DEN.wall + DEN.margin + 12 + rng:NextNumber(0, 10)
+		end
+		place(Props.NeonBuilding(CFrame.new(side * (half + off), 0, z), rng), decor)
 	end
 	for k = 1, 3 do
-		local light = Props.StreetLight(
-			CFrame.new(side * (W.RoadWidth / 2 + 2.5), 0, z0 + (k - 0.5) * L / 3) * CFrame.Angles(0, side * math.pi / 2, 0),
-			side > 0 and C(0, 255, 220) or C(255, 60, 200)
-		)
-		place(light, decor)
+		local z = z0 + (k - 0.5) * L / 3
+		-- no street light in the den mouth (the guardian runs out there)
+		if not (side == denSide and math.abs(z - zc) < DEN.len / 2 + 3) then
+			local light = Props.StreetLight(
+				CFrame.new(side * (half + 2.5), 0, z) * CFrame.Angles(0, side * math.pi / 2, 0),
+				side > 0 and C(0, 255, 220) or C(255, 60, 200)
+			)
+			place(light, decor)
+		end
 	end
-	if side < 0 then
-		place(Props.Billboard(CFrame.new(-(W.RoadWidth / 2 + 12), 0, z0 + 40) * CFrame.Angles(0, -math.pi / 2, 0), "EGG HEIST"), decor)
+	if side < 0 and denSide > 0 then
+		place(Props.Billboard(CFrame.new(-(half + 12), 0, z0 + 40) * CFrame.Angles(0, -math.pi / 2, 0), "EGG HEIST"), decor)
 	end
 end
 
-ZONE_DECOR.Void = function(decor, z0, L, rng, side)
+ZONE_DECOR.Void = function(decor, z0, L, rng, spot)
 	for _ = 1, 4 do
-		place(Props.VoidCrystal(CFrame.new(side * rng:NextNumber(26, 65), 0, z0 + rng:NextNumber(5, L - 5)), rng), decor)
+		place(Props.VoidCrystal(spot(8, 45, z0 + rng:NextNumber(5, L - 5)), rng), decor)
 	end
 	for _ = 1, 3 do
-		place(Props.FloatingRock(CFrame.new(side * rng:NextNumber(35, 80), 0, z0 + rng:NextNumber(5, L - 5)), rng), decor)
+		place(Props.FloatingRock(spot(15, 60, z0 + rng:NextNumber(5, L - 5)), rng), decor)
 	end
 end
 
--- flat, non-colliding accents on the road surface (outside the pedestal / guardian middle area)
+-- flat, non-colliding accents on the road surface hugging the lane edges (never block running)
 local function roadAccents(decor, zoneId, z0, L, theme, rng)
 	local half = W.RoadWidth / 2
 	local function flat(name, size, x, z, color, material, rot)
@@ -609,13 +694,13 @@ local function roadAccents(decor, zoneId, z0, L, theme, rng)
 		for _, sx in ipairs({ -1, 1 }) do
 			local x = sx * rng:NextNumber(half - 8, half - 3)
 			if zoneId == "Meadow" then
-				place(Props.Flower(CFrame.new(x, 0, z), rng), decor)
+				place(Props.Flower(CFrame.new(x, 0, z), rng), decor) -- non-colliding
 			elseif zoneId == "Frost" then
 				flat("IcePatch", V(rng:NextNumber(4, 7), 0.1, rng:NextNumber(4, 8)), x, z, C(200, 235, 255), Enum.Material.Ice, rng:NextNumber(0, 3))
 			elseif zoneId == "Volcano" then
 				flat("LavaCrack", V(0.6, 0.1, rng:NextNumber(5, 9)), x, z, C(255, 110, 30), Enum.Material.Neon, rng:NextNumber(-0.8, 0.8))
 			elseif zoneId == "City" then
-				flat("LaneMark", V(1, 0.1, 6), sx * 6, z, theme.accent, Enum.Material.Neon)
+				flat("LaneMark", V(1, 0.1, 6), sx * half / 3, z, theme.accent, Enum.Material.Neon)
 			else
 				flat("Rune", V(2.5, 0.1, 2.5), x, z, theme.accent, Enum.Material.Neon, math.pi / 4)
 			end
@@ -623,18 +708,167 @@ local function roadAccents(decor, zoneId, z0, L, theme, rng)
 	end
 end
 
+----------------------------------------------------------------------
+-- Guardian dens (themed). All coordinates are den-local (see DEN above).
+----------------------------------------------------------------------
+local DEN_THEMES = {}
+
+DEN_THEMES.Meadow = function(dp, den, F, _theme, rng) -- moss bed in a hedge-ringed hollow
+	local D, H, T = DEN.depth, DEN.len / 2, DEN.wall
+	local hedge = C(70, 150, 60)
+	for k = 0, 4 do
+		dp({ name = "HedgeTop", shape = "Sphere", size = V(7, 6, 7), cf = V(-H + 2 + k * (2 * H - 4) / 4, 7, D + T / 2), color = hedge, material = Enum.Material.Grass, canCollide = false })
+	end
+	for _, sx in ipairs({ -1, 1 }) do
+		for k = 0, 2 do
+			dp({ name = "HedgeTop", shape = "Sphere", size = V(6, 5.5, 7), cf = V(sx * (H + T / 2), 6.8, 6 + k * 14), color = hedge, material = Enum.Material.Grass, canCollide = false })
+		end
+		place(Props.Mushroom(F * CFrame.new(sx * (H - 4), 0, D - 4), rng), den)
+		place(Props.Flower(F * CFrame.new(sx * (H - 2.5), 0, 2.5), rng), den)
+	end
+	dp({ name = "GuardianNest", shape = "Cylinder", size = V(0.4, 26, 26), cf = CFrame.new(0, 0.1, DEN.guard) * Rig.CYL_UP, color = C(85, 160, 65), material = Enum.Material.Grass, canCollide = false })
+	for k = 0, 7 do
+		local a = k * math.pi / 4
+		dp({ name = "MossTuft", shape = "Sphere", size = V(2.6, 1.6, 2.6), cf = V(math.cos(a) * 13.5, 0.5, DEN.guard + math.sin(a) * 13.5), color = C(110, 185, 75), material = Enum.Material.Grass, canCollide = false })
+	end
+	return { wallH = 8, wallColor = C(95, 75, 55), wallMat = Enum.Material.Ground, floorColor = C(95, 165, 75), floorMat = Enum.Material.Grass }
+end
+
+DEN_THEMES.Frost = function(dp, den, F, _theme, rng) -- ice cave mouth
+	local D, H, T = DEN.depth, DEN.len / 2, DEN.wall
+	local roofY = 25
+	dp({ name = "CaveRoof", size = V(2 * H + 2 * T, 2, D - 8 + T), cf = V(0, roofY + 1, (D + T + 8) / 2), color = C(185, 225, 250), material = Enum.Material.Glacier })
+	dp({ name = "SnowCap", size = V(2 * H + 2 * T + 1, 1.5, D - 6 + T), cf = V(0, roofY + 2.75, (D + T + 8) / 2), color = C(245, 250, 255), material = Enum.Material.Snow })
+	for k = 0, 3 do
+		local lx = -H + 5 + k * (2 * H - 10) / 3
+		local len = 2.5 + rng:NextNumber(0, 1.5) -- bottoms stay >= 21.5 studs (guardian clearance)
+		Props.crossSpike(den, F, CFrame.new(lx, roofY - len / 2, 9) * CFrame.Angles(math.pi, 0, 0), 1.6, len, {
+			name = "Icicle",
+			color = C(200, 240, 255),
+			material = Enum.Material.Glass,
+			transparency = 0.15,
+		})
+	end
+	for _, sx in ipairs({ -1, 1 }) do
+		dp({ name = "SnowDrift", shape = "Sphere", size = V(7, 3, 8), cf = V(sx * (H - 2), 0.6, 4.5), color = C(245, 250, 255), material = Enum.Material.Snow, canCollide = false })
+		dp({ name = "SnowDrift", shape = "Sphere", size = V(6, 3.5, 10), cf = V(sx * (H - 2), 0.8, D - 6), color = C(235, 245, 255), material = Enum.Material.Snow, canCollide = false })
+	end
+	local glow = dp({ name = "GuardianNest", shape = "Cylinder", size = V(0.4, 24, 24), cf = CFrame.new(0, 0.1, DEN.guard) * Rig.CYL_UP, color = C(150, 210, 255), material = Enum.Material.Ice, canCollide = false })
+	Rig.addLight(glow, C(150, 210, 255), 1, 26)
+	return { wallH = roofY, wallColor = C(170, 215, 245), wallMat = Enum.Material.Ice, floorColor = C(225, 240, 255), floorMat = Enum.Material.Snow }
+end
+
+DEN_THEMES.Volcano = function(dp, den, F, _theme, rng) -- lava rock nest
+	local D, H = DEN.depth, DEN.len / 2
+	for _, pos in ipairs({ V(-H + 3, 12, D + 1), V(0, 12, D + 1), V(H - 3, 12, D + 1), V(-H - 1, 12, 14), V(H + 1, 12, 26) }) do
+		place(Props.LavaRock(F * CFrame.new(pos), rng), den)
+	end
+	for _, sx in ipairs({ -1, 1 }) do
+		place(Props.LavaRock(F * CFrame.new(sx * (H - 3), 0, 5), rng), den)
+	end
+	dp({ name = "NestRim", shape = "Cylinder", size = V(0.6, 27, 27), cf = CFrame.new(0, 0.15, DEN.guard) * Rig.CYL_UP, color = C(40, 28, 28), material = Enum.Material.Basalt, canCollide = false })
+	local lava = dp({ name = "GuardianNest", shape = "Cylinder", size = V(0.6, 21, 21), cf = CFrame.new(0, 0.2, DEN.guard) * Rig.CYL_UP, color = C(255, 95, 20), material = Enum.Material.Neon, canCollide = false })
+	Rig.addLight(lava, C(255, 110, 30), 2, 30)
+	for k = 0, 3 do
+		local a = k * math.pi / 2 + 0.6
+		dp({
+			name = "LavaCrack",
+			size = V(0.7, 0.1, 9),
+			cf = CFrame.new(math.cos(a) * 17, 0.06, DEN.guard + math.sin(a) * 15) * CFrame.Angles(0, -a + math.pi / 2, 0),
+			color = C(255, 120, 30),
+			material = Enum.Material.Neon,
+			canCollide = false,
+			canQuery = false,
+		})
+	end
+	return { wallH = 12, wallColor = C(55, 40, 40), wallMat = Enum.Material.Basalt, floorColor = C(45, 32, 32), floorMat = Enum.Material.Basalt }
+end
+
+DEN_THEMES.City = function(dp, _den, _F, theme, _rng) -- scrap-metal garage
+	local D, H, T = DEN.depth, DEN.len / 2, DEN.wall
+	local roofY = 25
+	local steel = C(105, 110, 120)
+	dp({ name = "GarageRoof", size = V(2 * H + 2 * T, 2, D + T), cf = V(0, roofY + 1, (D + T) / 2), color = C(80, 85, 95), material = Enum.Material.Metal })
+	dp({ name = "Shutter", size = V(2 * H, 2.5, 1), cf = V(0, roofY - 1.25, 0.8), color = C(150, 155, 165), material = Enum.Material.Metal })
+	for k = 0, 7 do
+		dp({
+			name = "HazardStripe",
+			size = V(2 * H / 8, 0.1, 2.5),
+			cf = V(-H + (k + 0.5) * 2 * H / 8, 0.06, 1.5),
+			color = (k % 2 == 0) and C(255, 205, 40) or C(30, 30, 30),
+			canCollide = false,
+			canQuery = false,
+		})
+	end
+	local sign = dp({ name = "GarageSign", size = V(18, 3, 0.5), cf = V(0, roofY + 4, 0.5), color = C(25, 25, 35) })
+	textGui(sign, Enum.NormalId.Front, "SCRAP GARAGE", "Label", theme.accent)
+	local lamp = dp({ name = "CeilingLamp", size = V(10, 0.5, 2), cf = V(0, roofY - 0.25, DEN.guard), color = theme.accent, material = Enum.Material.Neon, canCollide = false })
+	Rig.addLight(lamp, theme.accent, 1.5, 30)
+	for _, sx in ipairs({ -1, 1 }) do
+		for k = 0, 1 do
+			dp({ name = "Tire", shape = "Cylinder", size = V(1.6, 5, 5), cf = CFrame.new(sx * (H - 3.5), 0.8 + k * 1.6, D - 4) * Rig.CYL_UP, color = C(25, 25, 28), material = Enum.Material.Rubber })
+		end
+		dp({ name = "Scrap", size = V(4, 2.5, 3), cf = CFrame.new(sx * (H - 3), 1.2, D - 12) * CFrame.Angles(0.2, sx * 0.5, 0.3), color = steel, material = Enum.Material.DiamondPlate, canCollide = false })
+		dp({ name = "Scrap", size = V(2.5, 1.5, 5), cf = CFrame.new(sx * (H - 2.5), 0.7, 5) * CFrame.Angles(0, sx * 0.3, 0.2), color = C(150, 90, 60), material = Enum.Material.CorrodedMetal, canCollide = false })
+	end
+	dp({ name = "OilStain", shape = "Cylinder", size = V(0.1, 7, 9), cf = CFrame.new(5, 0.07, DEN.guard + 9) * Rig.CYL_UP, color = C(20, 20, 25), canCollide = false, canQuery = false })
+	dp({ name = "GuardianNest", shape = "Cylinder", size = V(0.3, 20, 20), cf = CFrame.new(0, 0.1, DEN.guard) * Rig.CYL_UP, color = C(40, 45, 55), material = Enum.Material.DiamondPlate, canCollide = false })
+	dp({ name = "ChargeRing", shape = "Cylinder", size = V(0.2, 22, 22), cf = CFrame.new(0, 0.05, DEN.guard) * Rig.CYL_UP, color = theme.accent, material = Enum.Material.Neon, canCollide = false })
+	return { wallH = roofY, wallColor = steel, wallMat = Enum.Material.Metal, floorColor = C(60, 60, 70), floorMat = Enum.Material.Concrete }
+end
+
+DEN_THEMES.Void = function(dp, den, F, theme, rng) -- void crystal alcove
+	local D, H, T = DEN.depth, DEN.len / 2, DEN.wall
+	local wallH = 18
+	dp({ name = "Trim", size = V(2 * H + 2 * T, 0.6, T + 0.4), cf = V(0, wallH + 0.3, D + T / 2), color = theme.accent, material = Enum.Material.Neon })
+	for _, sx in ipairs({ -1, 1 }) do
+		dp({ name = "Trim", size = V(T + 0.4, 0.6, D + T), cf = V(sx * (H + T / 2), wallH + 0.3, (D + T) / 2), color = theme.accent, material = Enum.Material.Neon })
+		for _, lz in ipairs({ 5, D - 4 }) do
+			place(Props.VoidCrystal(F * CFrame.new(sx * (H - 2.5), 0, lz), rng, 3.5), den)
+		end
+	end
+	place(Props.VoidCrystal(F * CFrame.new(0, 0, D + 1), rng, wallH + 3), den)
+	local ring = dp({ name = "RuneRing", shape = "Cylinder", size = V(0.2, 26, 26), cf = CFrame.new(0, 0.06, DEN.guard) * Rig.CYL_UP, color = theme.accent, material = Enum.Material.Neon, canCollide = false })
+	dp({ name = "GuardianNest", shape = "Cylinder", size = V(0.3, 23, 23), cf = CFrame.new(0, 0.1, DEN.guard) * Rig.CYL_UP, color = C(20, 8, 35), material = Enum.Material.Slate, canCollide = false })
+	Rig.addLight(ring, theme.accent, 1.5, 28)
+	return { wallH = wallH, wallColor = C(35, 20, 55), wallMat = Enum.Material.Slate, floorColor = C(28, 14, 45), floorMat = Enum.Material.Slate }
+end
+
+-- Builds the den model in `decor` and returns the GuardianSpawn CFrame (faces the road centre).
+local function buildDen(decor: Instance, index: number, zoneId: string, theme, rng: Random): CFrame
+	local _, _, F = denOf(index)
+	local D, H, T = DEN.depth, DEN.len / 2, DEN.wall
+	local den = model("GuardianDen", decor)
+	local function dp(o)
+		o.cf = F * Rig.toCF(o.cf)
+		return part(den, o)
+	end
+	local themeFn = DEN_THEMES[zoneId] or DEN_THEMES.Meadow
+	local look = themeFn(dp, den, F, theme, rng)
+	local floor = dp({ name = "DenFloor", size = V(2 * H, 1, D), cf = V(0, -0.5, D / 2), color = look.floorColor, material = look.floorMat })
+	dp({ name = "DenWall", size = V(2 * H + 2 * T, look.wallH, T), cf = V(0, look.wallH / 2, D + T / 2), color = look.wallColor, material = look.wallMat })
+	for _, sx in ipairs({ -1, 1 }) do
+		dp({ name = "DenWall", size = V(T, look.wallH, D + T), cf = V(sx * (H + T / 2), look.wallH / 2, (D + T) / 2), color = look.wallColor, material = look.wallMat })
+	end
+	den.PrimaryPart = floor
+	return F * CFrame.new(0, 0, DEN.guard)
+end
+
 local function buildZone(road: Instance, index: number)
 	local zoneCfg = Config.Zones[index]
 	local theme = Config.ZoneThemes[zoneCfg.id]
 	local L = W.ZoneLength
-	local z0 = W.RedLineZ + (index - 1) * L
+	local z0 = zoneStart(index)
 	local zMid = z0 + L / 2
 	local half = W.RoadWidth / 2
 	local rng = Random.new(1000 + index * 77)
+	local denSide, denZ = denOf(index)
+	local gapA, gapB = denZ - DEN.len / 2, denZ + DEN.len / 2 -- rail opening for the den mouth
 
 	local zone = model("Zone" .. index, road)
 	zone:SetAttribute("ZoneIndex", index)
 	zone:SetAttribute("ZoneId", zoneCfg.id)
+	zone:SetAttribute("GuardianSide", denSide)
 
 	local ground = part(zone, {
 		name = "Ground",
@@ -646,10 +880,11 @@ local function buildZone(road: Instance, index: number)
 	zone.PrimaryPart = ground
 
 	local decor = folder("Decor", zone)
-	-- shoulders (out of bounds scenery ground) + rails
+	-- shoulders (out of bounds scenery ground) + rails (with a gap at the den mouth)
 	local shoulderW = 90
 	local h, s, v = theme.ground:ToHSV()
 	local shoulderCol = Color3.fromHSV(h, s, math.clamp(v * 0.85, 0, 1))
+	local railMat = (zoneCfg.id == "City" or zoneCfg.id == "Void") and Enum.Material.Neon or Enum.Material.SmoothPlastic
 	for _, sx in ipairs({ -1, 1 }) do
 		part(decor, {
 			name = "Shoulder",
@@ -658,24 +893,38 @@ local function buildZone(road: Instance, index: number)
 			color = shoulderCol,
 			material = theme.material,
 		})
-		part(decor, {
-			name = "Rail",
-			size = V(1.5, 4, L),
-			cf = V(sx * (half + 0.75), 2, zMid),
-			color = theme.accent,
-			material = (zoneCfg.id == "City" or zoneCfg.id == "Void") and Enum.Material.Neon or Enum.Material.SmoothPlastic,
-		})
-		for k = 0, 3 do
+		local segs = (sx == denSide) and { { z0, gapA }, { gapB, z0 + L } } or { { z0, z0 + L } }
+		for _, seg in ipairs(segs) do
+			local len = seg[2] - seg[1]
 			part(decor, {
-				name = "RailPost",
-				size = V(2.2, 5.5, 2.2),
-				cf = V(sx * (half + 0.75), 2.75, z0 + k * L / 4 + 2),
-				color = Color3.fromHSV(h, s * 0.6, math.clamp(v * 0.7, 0, 1)),
+				name = "Rail",
+				size = V(1.5, 4, len),
+				cf = V(sx * (half + 0.75), 2, (seg[1] + seg[2]) / 2),
+				color = theme.accent,
+				material = railMat,
 			})
+		end
+		for k = 0, 3 do
+			local pz = z0 + k * L / 4 + 2
+			if not (sx == denSide and pz > gapA - 2 and pz < gapB + 2) then
+				part(decor, {
+					name = "RailPost",
+					size = V(2.2, 5.5, 2.2),
+					cf = V(sx * (half + 1.1), 2.75, pz), -- inner face flush with the lane edge,
+					color = Color3.fromHSV(h, s * 0.6, math.clamp(v * 0.7, 0, 1)),
+				})
+			end
+		end
+		local function spot(a: number, b: number, z: number): CFrame
+			local off = rng:NextNumber(a, b)
+			if sx == denSide and off < DEN.depth + DEN.wall + DEN.margin and math.abs(z - denZ) < DEN.len / 2 + DEN.wall + DEN.margin then
+				off = DEN.depth + DEN.wall + DEN.margin + rng:NextNumber(0, 12)
+			end
+			return CFrame.new(sx * (half + off), 0, z)
 		end
 		local fn = ZONE_DECOR[zoneCfg.id]
 		if fn then
-			fn(decor, z0, L, rng, sx)
+			fn(decor, z0, L, rng, spot, sx, denSide, denZ)
 		end
 	end
 	roadAccents(decor, zoneCfg.id, z0, L, theme, rng)
@@ -683,11 +932,12 @@ local function buildZone(road: Instance, index: number)
 	-- entrance arch with the zone's display name
 	place(Props.Arch(CFrame.new(0, 0, z0 + 3), W.RoadWidth + 4, zoneCfg.displayName, theme.ground:Lerp(C(40, 40, 40), 0.35), theme.accent), decor)
 
-	-- pedestals (middle third), triangle facing the player
+	-- pedestals (middle third of the zone), spread across the road width
 	local pedestals = folder("Pedestals", zone)
-	local pedPos = { V(-11, 0, z0 + L * 0.45), V(0, 0, z0 + L * 0.53), V(11, 0, z0 + L * 0.45) }
+	local spread = half * 0.55
+	local pedPos = { V(-spread, 0, z0 + L * 0.45), V(0, 0, z0 + L * 0.55), V(spread, 0, z0 + L * 0.45) }
 	for n = 1, Config.EggsPerZone do
-		local pos = pedPos[n] or V((n - 2) * 11, 0, z0 + L * 0.5)
+		local pos = pedPos[n] or V((n - 2) * spread, 0, z0 + L * 0.5)
 		local ped = part(pedestals, {
 			name = "Pedestal" .. n,
 			size = V(5, 3, 5),
@@ -714,37 +964,29 @@ local function buildZone(road: Instance, index: number)
 		})
 	end
 
-	-- guardian home: behind the pedestals, facing them (-Z). Position is at ground level (Y = 0).
-	local spawnZ = z0 + L * 0.76
+	-- guardian home: in the side den, at ground level (Y = 0), LookVector toward the road centre
+	local spawnCF = buildDen(decor, index, zoneCfg.id, theme, rng)
 	part(zone, {
 		name = "GuardianSpawn",
 		size = V(6, 1, 6),
-		cf = CFrame.lookAt(V(0, 0, spawnZ), V(0, 0, spawnZ - 1)),
+		cf = spawnCF,
 		transparency = 1,
 		canCollide = false,
 		canQuery = false,
 		canTouch = false,
 		castShadow = false,
 	})
-	part(decor, {
-		name = "GuardianNest",
-		shape = "Cylinder",
-		size = V(0.3, 26, 26),
-		cf = CFrame.new(0, 0.1, spawnZ) * Rig.CYL_UP,
-		color = theme.ground:Lerp(C(0, 0, 0), 0.3),
-		material = theme.material,
-		canCollide = false,
-	})
 
 	if index == #Config.Zones then
 		-- end of the road: a glowing portal wall
 		local endZ = z0 + L
-		part(decor, { name = "EndWall", size = V(W.RoadWidth + 10, 30, 3), cf = V(0, 15, endZ + 1.5), color = C(25, 12, 40) })
+		part(decor, { name = "EndWall", size = V(W.RoadWidth + 10, 36, 3), cf = V(0, 18, endZ + 1.5), color = C(25, 12, 40) })
+		local portalD = math.min(W.RoadWidth * 0.4, 32)
 		local portal = part(decor, {
 			name = "Portal",
 			shape = "Cylinder",
-			size = V(0.5, 22, 22),
-			cf = CFrame.new(0, 14, endZ - 0.2) * CFrame.Angles(0, math.pi / 2, 0),
+			size = V(0.5, portalD, portalD),
+			cf = CFrame.new(0, portalD / 2 + 3, endZ - 0.2) * CFrame.Angles(0, math.pi / 2, 0),
 			color = theme.accent,
 			material = Enum.Material.Neon,
 			canCollide = false,
@@ -817,8 +1059,26 @@ function WorldBuilder.build(): Model
 	local bounds = folder("Bounds", map)
 	local roadLen = #Config.Zones * W.ZoneLength
 	local halfX = W.HubSize.X / 2
+	-- road sides: one wall per side, interrupted at every den mouth; each den gets its own back and
+	-- side walls so the guardian can walk straight out onto the road but players can't leave the map.
 	for _, sx in ipairs({ -1, 1 }) do
-		invisibleWall(bounds, "RoadSide", V(2, 80, roadLen), V(sx * (roadHalf + 1), 40, W.RedLineZ + roadLen / 2))
+		local z = W.RedLineZ
+		for i = 1, #Config.Zones do
+			local side, zc, F = denOf(i)
+			if side == sx then
+				local a = zc - DEN.len / 2 - DEN.wall
+				invisibleWall(bounds, "RoadSide", V(2, 80, a - z), V(sx * (roadHalf + 1), 40, (z + a) / 2))
+				z = zc + DEN.len / 2 + DEN.wall
+				local H = DEN.len / 2
+				local backZ = DEN.depth + DEN.wall / 2
+				invisibleWall(bounds, "DenBack", V(DEN.len + 2 * DEN.wall, 80, DEN.wall), F * CFrame.new(0, 40, backZ))
+				for _, k in ipairs({ -1, 1 }) do
+					invisibleWall(bounds, "DenSide", V(DEN.wall, 80, DEN.depth + DEN.wall), F * CFrame.new(k * (H + DEN.wall / 2), 40, (DEN.depth + DEN.wall) / 2))
+				end
+			end
+		end
+		local zEnd = W.RedLineZ + roadLen
+		invisibleWall(bounds, "RoadSide", V(2, 80, zEnd - z), V(sx * (roadHalf + 1), 40, (z + zEnd) / 2))
 		local segLen = halfX - roadHalf
 		invisibleWall(bounds, "SafeLine", V(segLen, 80, 2), V(sx * (roadHalf + segLen / 2), 40, W.RedLineZ + 1.5))
 		invisibleWall(bounds, "HubSide", V(2, 80, W.HubSize.Z), V(sx * (halfX + 1), 40, W.RedLineZ - W.HubSize.Z / 2))

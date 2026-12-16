@@ -432,15 +432,15 @@ end
 -- Zone entrance arch spanning `width` studs, with the zone name on both faces of the sign.
 function Props.Arch(base: CFrame, width: number, text: string, color: Color3, accent: Color3)
 	local m = newModel("Arch")
-	local h = 20
+	local h = width > 60 and 25 or 20 -- wide roads get a taller arch (also clears 21-stud guardians)
 	for _, sx in ipairs({ -1, 1 }) do
 		add(m, base, { name = "Pillar", size = V(3, h, 3), cf = V(sx * width / 2, h / 2, 0), color = color, solid = true })
 		add(m, base, { name = "PillarCap", size = V(4, 1.5, 4), cf = V(sx * width / 2, h + 0.75, 0), color = accent, material = Enum.Material.Neon })
 		add(m, base, { name = "PillarBase", size = V(4, 1.5, 4), cf = V(sx * width / 2, 0.75, 0), color = accent })
 	end
 	add(m, base, { name = "Beam", size = V(width + 4, 2, 2.5), cf = V(0, h + 2, 0), color = color, solid = true })
-	local board = add(m, base, { name = "Sign", size = V(math.min(width * 0.7, 34), 6, 1), cf = V(0, h - 2.2, 0), color = C(40, 30, 30) })
-	add(m, base, { name = "SignFrame", size = V(math.min(width * 0.7, 34) + 1, 7, 0.8), cf = V(0, h - 2.2, 0), color = accent, material = Enum.Material.Neon })
+	local board = add(m, base, { name = "Sign", size = V(math.min(width * 0.7, 44), 6, 1), cf = V(0, h - 2.2, 0), color = C(40, 30, 30) })
+	add(m, base, { name = "SignFrame", size = V(math.min(width * 0.7, 44) + 1, 7, 0.8), cf = V(0, h - 2.2, 0), color = accent, material = Enum.Material.Neon })
 	for _, face in ipairs({ Enum.NormalId.Front, Enum.NormalId.Back }) do
 		local gui = Instance.new("SurfaceGui")
 		gui.Name = "SignGui" .. face.Name

@@ -61,6 +61,7 @@ Workspace.Map
 │       ├─ Sign (Part w/ SurfaceGui > TextLabel "OwnerLabel")
 │       ├─ HatchPads (Folder) > Pad1..Pad4 (Part, top surface where the egg sits)
 │       ├─ Tower (Model)
+│       │   ├─ HpAnchor (Part, invisible, anchored) -- above the tower top; UI adorns the HP BillboardGui here
 │       │   └─ Slots (Folder) > Slot1..Slot8 (Part, creature stands on top; Slot4+ start Transparency=1 = locked)
 │       ├─ Wall (Model)          -- front wall facing the monster path; has Part "HitZone" (monsters stop here)
 │       └─ MonsterPath (Folder) > Node1..NodeN (Part, invisible, anchored) -- Node1 = spawn, NodeN = at HitZone
@@ -69,7 +70,7 @@ Workspace.Map
         ├─ Ground (Part)
         ├─ Decor (Folder)        -- theme props (trees, ice spikes, lava rocks, buildings, crystals)
         ├─ Pedestals (Folder) > Pedestal1..Pedestal3 (Part; egg sits on top; attribute PedestalId:string "Z<zone>P<n>")
-        └─ GuardianSpawn (Part, invisible) -- guardian home CFrame (faces the pedestals)
+        └─ GuardianSpawn (Part, invisible) -- guardian home CFrame in a side den outside the lane (Zone1/3/5 left -X, Zone2/4 right +X), LookVector faces the road centre
 ```
 
 All map parts are anchored. Road runs along +Z from `RedLineZ`; plots are in the safe area (Z < 0).
