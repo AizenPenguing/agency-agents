@@ -197,7 +197,8 @@ onCollect = function(player: Player, padRec)
 	padRec.serverEndsAt = nil
 	render(padRec)
 	Remotes.get("EggEvent"):FireClient(player, "Hatched", { creatureId = creatureId, rarity = h.rarity, uid = uid, padIndex = padRec.padIndex })
-	notify(player, "success", "You hatched a " .. h.rarity .. " " .. (Config.Creatures[creatureId].displayName or creatureId) .. "!")
+	-- Hatch reveal UI announces this; no toast to avoid duplicates.
+	-- notify(player, "success", "You hatched a " .. h.rarity .. " " .. (Config.Creatures[creatureId].displayName or creatureId) .. "!")
 	Services.State.markDirty(player)
 end
 

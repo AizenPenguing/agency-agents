@@ -17,10 +17,10 @@ local function relayout(l)
 	end
 	if l.compact then
 		container.Size = UDim2.fromScale(0.36, 0.42)
-		container.Position = UDim2.new(0.99, 0, 0.2, 0)
+		container.Position = UDim2.fromScale(0.99, 0.2)
 	else
 		container.Size = UDim2.fromScale(0.24, 0.34)
-		container.Position = UDim2.new(0.99, 0, 0.25, 0)
+		container.Position = UDim2.fromScale(0.99, 0.25)
 	end
 end
 

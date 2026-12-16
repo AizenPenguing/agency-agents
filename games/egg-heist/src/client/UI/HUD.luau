@@ -318,7 +318,7 @@ local function relayout(l)
 
 	local carryH = math.max(44, vp.Y * (l.compact and 0.1 or 0.075))
 	carryBanner.Size = UDim2.fromOffset(math.min(vp.X * 0.9, carryH * 6), carryH)
-	carryBanner.Position = UDim2.new(0.5, 0, l.portrait and 0.8 or 0.84, 0)
+	carryBanner.Position = UDim2.fromScale(0.5, l.portrait and 0.8 or 0.84)
 end
 
 ----------------------------------------------------------------------
@@ -405,11 +405,12 @@ end
 -- Called ~5x/s by UIMain. No allocations except when text actually changes.
 local function updateHatching(now: number)
 	local busy, ready, soonest = 0, 0, math.huge
+	-- hatching is a dense array (length Config.HatchPads); empty pads are `false`
 	for _, h in Store.state.hatching do
 		if type(h) == "table" then
 			busy += 1
 			local left = (tonumber(h.endsAt) or 0) - now
-			if left <= 0 then
+			if h.ready == true or left <= 0 then
 				ready += 1
 			elseif left < soonest then
 				soonest = left

@@ -431,7 +431,12 @@ refresh = function()
 			rows[uid] = nil
 		end
 	end
-	invTitle.Text = string.format("INVENTORY (%d)", #inv)
+	local cap = Config.MaxCreatures
+	if cap then
+		invTitle.Text = string.format("INVENTORY (%d)  ·  %d/%d", #inv, Store.creatureCount(), cap)
+	else
+		invTitle.Text = string.format("INVENTORY (%d)", #inv)
+	end
 	emptyState.Visible = Store.creatureCount() == 0
 	if emptyState.Visible then
 		emptyState.Text = "Steal an egg and hatch it to get your first creature! " .. Theme.Icons.Egg

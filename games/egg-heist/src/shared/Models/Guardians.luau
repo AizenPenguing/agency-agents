@@ -220,10 +220,9 @@ local function frostYeti(id)
 			})
 		end
 	end
-	for name, leg in pairs(p.legs) do
+	for _, leg in pairs(p.legs) do
 		local pos = leg.Position / b.s
 		b:deco(leg, { name = "Foot", shape = "Sphere", size = V(1.0, 0.45, 1.3), cf = V(pos.X, 0.22, -0.2), color = face })
-		local _ = name
 	end
 	local snow = emberEmitter(p.body, C(230, 245, 255), 6)
 	snow.Name = "Snow"
