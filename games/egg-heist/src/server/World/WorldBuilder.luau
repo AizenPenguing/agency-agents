@@ -757,7 +757,19 @@ end
 ----------------------------------------------------------------------
 -- Build
 ----------------------------------------------------------------------
+-- Remove Studio's default Baseplate template parts: their top face sits at Y = 0,
+-- exactly where our hub floor and road ground are, which causes z-fighting (flicker).
+local function removeDefaultBaseplate()
+	for _, name in { "Baseplate", "Base" } do
+		local inst = workspace:FindFirstChild(name)
+		if inst and inst:IsA("BasePart") then
+			inst:Destroy()
+		end
+	end
+end
+
 function WorldBuilder.build(): Model
+	removeDefaultBaseplate()
 	local existing = workspace:FindFirstChild("Map")
 	if existing then
 		existing:Destroy()
