@@ -47,7 +47,7 @@ function Bodies.eyesOn(b, head, c: Vector3, r: Vector3, dy: number, spacing: num
 	local x = spacing / 2
 	local k = 1 - (x / r.X) ^ 2 - (dy / r.Y) ^ 2
 	local z = c.Z - r.Z * math.sqrt(math.max(k, 0.05))
-	b:eyes(head, V(c.X, c.Y + dy, z + d * 0.12), spacing, d, o)
+	b:eyes(head, V(c.X, c.Y + dy, z - d * 0.04), spacing, d, o)
 end
 
 -- triangular membrane wing (rig limb) + leading-edge bone + claw.

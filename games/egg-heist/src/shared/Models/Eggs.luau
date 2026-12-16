@@ -212,7 +212,7 @@ function Eggs.build(eggId: string, rarity: string?): Model
 				size = Vector3.new(d, d * rng:NextNumber(0.7, 1), 0.14),
 				cf = CFrame.lookAt(p, p + n),
 				color = (i % 3 == 0) and theme.spot2 or theme.spot,
-				material = (i % 3 == 0) and nil or theme.spotMaterial,
+				material = if i % 3 == 0 then nil else theme.spotMaterial,
 			})
 		end
 		if theme.speckles then

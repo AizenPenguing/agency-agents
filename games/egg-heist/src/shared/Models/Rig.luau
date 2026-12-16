@@ -308,7 +308,7 @@ function Rig:eyes(head: BasePart, center: Vector3, spacing: number, d: number, o
 			material = o.whiteMaterial,
 		})
 		local pd = d * pupilRatio
-		local pupilPos = pos + Vector3.new(-side * d * 0.04, d * 0.04, -(d / 2 - pd * 0.55))
+		local pupilPos = pos + Vector3.new(-side * d * 0.04, d * 0.04, -(d / 2 - pd * 0.3))
 		self:deco(head, {
 			name = "Pupil" .. suffix,
 			shape = "Ball",

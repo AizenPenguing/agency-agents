@@ -24,7 +24,8 @@ local function surfacePatch(b, parent, c, r, x, z, size, o)
 	local n = ellipsoidNormal(c, r, p)
 	o.shape = o.shape or "Sphere"
 	o.size = size
-	o.cf = CFrame.lookAt(p - n * 0.02, p + n)
+	local up = math.abs(n.Y) > 0.98 and Vector3.zAxis or Vector3.yAxis
+	o.cf = CFrame.lookAt(p - n * 0.02, p + n, up)
 	return b:deco(parent, o)
 end
 
@@ -266,7 +267,7 @@ end
 local function mechRex(id)
 	local cyan = C(0, 255, 220)
 	local metal = C(150, 160, 175)
-	local b, parts = Bodies.raptor(rigOpts(id, 5.0, "Biped"), {
+	local b, parts = Bodies.raptor(rigOpts(id, 4.5, "Biped"), {
 		main = metal,
 		mainMaterial = Enum.Material.Metal,
 		belly = C(85, 90, 105),
@@ -360,7 +361,7 @@ local function voidWyrm(id)
 		kind = "Guardian",
 		contentId = id,
 		rig = "Serpent",
-		scale = 3.2,
+		scale = 2.9,
 		rootSize = V(2.4, 1.6, 2.4),
 		hipHeight = 0.2,
 	})
