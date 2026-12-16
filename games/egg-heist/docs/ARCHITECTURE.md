@@ -168,3 +168,40 @@ zero custom UI: **Steal Egg** (pedestal / dropped egg), **Place Egg** (free hatc
 **Collect** (hatched pad), **Open Shop** (shop stall prompt → server fires `ShopOpen` → UI opens the shop; the HUD also has a
 Shop button). Tower placement is done from the **Creatures** UI panel
 (`PlaceCreature`). Player gets a melee Tool "Egg Smacker" (server handles `Tool.Activated`).
+
+## v0.2 additions
+
+**Naming:** "creature" stays the code/data name (Config.Creatures, `state.creatures`, `PlaceCreature`) so saved
+data and remotes don't break, but **every player-facing string says "Pet" / "Pets"**.
+
+**Road & guardians:** `Config.World.RoadWidth` is now 80. Each zone's `GuardianSpawn` sits at the **side of
+the road** (alternating left/right per zone), facing the road centre, so the lane to the pedestals is open.
+Guardians still chase across the full road width once awake.
+
+**Tower HP:** each plot's tower has `Config.Tower.MaxHp`, reset to full at the start of every invasion.
+Monsters at the wall damage the tower (× Defense multiplier) and still damage pets on it. At 0 HP the
+tower is "Destroyed" for the rest of that invasion and the owner loses
+`clamp(coins × DestroyedCoinLossPercent, Min, Max)` coins **once** (Notify + `EggEvent`-style toast).
+Plot model attributes: `TowerHp`, `TowerMaxHp` (for a BillboardGui HP bar over the tower).
+
+**Healing:** an injured pet (`injuredWaves > 0`) can be healed:
+- `HealPet(uid)` C→S: costs `Config.Heal.CoinCost[rarity]`, starts a timer of `Config.Heal.Seconds[rarity]`
+  (× debug multiplier). When it ends the pet is healthy (injuredWaves = 0, hp = maxHp).
+- `HealPetInstant(uid)` C→S: server prompts developer product `Config.DevProducts.InstantHeal`
+  (MarketplaceService:PromptProductPurchase); `ProcessReceipt` heals that pet (pending target stored per
+  player server-side; if missing, heals the injured pet with the longest remaining time). If the product id
+  is 0, server Notifies "Instant heal isn't set up yet" (debuggers can still simulate it via debug menu).
+- Natural recovery by invasions still works.
+
+**Debug menu (playtest only):** `DebugAction(action: string, args: table)` C→S; server re-checks
+authorization (Config.Debug) for every call. `DebugState` S→C sends `{ authorized: boolean, values: {...},
+actions: {...} }` on join (only authorized players receive values). Tunables are edited by mutating the
+server's `Config` table at runtime, so **services must read Config values live (not cache them at init)**.
+
+**PlayerState additions:**
+```lua
+towerHp: number, towerMaxHp: number, towerDestroyed: boolean,
+isDebugger: boolean,
+creatures[uid].healEndsAt: number?   -- server time; set while a coin heal is in progress
+```
+New remotes: `HealPet`, `HealPetInstant`, `DebugAction` (C→S), `DebugState` (S→C).

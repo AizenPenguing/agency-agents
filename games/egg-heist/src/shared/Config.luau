@@ -27,7 +27,7 @@ Config.World = {
 	PlotSpacing = 90, -- center-to-center along X
 	PlotRowZ = -80, -- plots sit behind the red line (negative Z = safe area)
 	RedLineZ = 0, -- crossing Z < RedLineZ means "safe"
-	RoadWidth = 40,
+	RoadWidth = 80, -- wide so players can juke around guardians
 	ZoneLength = 120, -- "every couple meters the road changes theme"
 	HubSize = Vector3.new(600, 1, 160), -- safe area floor
 }
@@ -124,8 +124,8 @@ Config.Monsters = {
 
 -- Wave composition scales with number of placed creatures (keeps it fair).
 Config.Waves = {
-	BaseCount = 6,
-	PerCreature = 3,
+	BaseCount = 3,
+	PerCreature = 1,
 	SpawnInterval = 1.5,
 	-- spawn weights; deeper players face tougher waves via WaveLevel (see InvasionService)
 	Weights = { GoblinGrunt = 40, BoneBat = 25, SlimeBlob = 18, ShadowWolf = 10, CrystalGolem = 5, Hydraling = 2 },
@@ -210,6 +210,54 @@ Config.Cosmetics = {
 ----------------------------------------------------------------------
 -- Persistence
 ----------------------------------------------------------------------
+----------------------------------------------------------------------
+-- Tower HP (per plot). Monsters at the wall damage the tower AND pets on it.
+-- If tower HP reaches 0 the owner loses coins once per invasion. Amounts are placeholders.
+----------------------------------------------------------------------
+Config.Tower = {
+	MaxHp = 500,
+	DestroyedCoinLossPercent = 0.10, -- of current coins
+	DestroyedCoinLossMin = 10,
+	DestroyedCoinLossMax = 1000,
+}
+
+----------------------------------------------------------------------
+-- Pet healing ("creatures" in code = "Pets" in every player-facing text).
+-- Injured pets recover by themselves after Config.InjuryWaves invasions, or the player can pay
+-- coins to start a heal timer, or pay Robux (developer product) to heal instantly.
+----------------------------------------------------------------------
+Config.Heal = {
+	CoinCost = { Common = 15, Uncommon = 30, Rare = 60, Epic = 120, Legendary = 250, Mythic = 500 },
+	Seconds = { Common = 30, Uncommon = 45, Rare = 75, Epic = 120, Legendary = 180, Mythic = 240 },
+}
+
+-- Developer products. Create them in the Creator Dashboard (Monetization > Developer Products)
+-- and paste the ids here. 0 = not set up: the button explains that instead of prompting.
+Config.DevProducts = {
+	InstantHeal = 0, -- heals one injured pet instantly (suggested price: 15-25 Robux)
+}
+
+----------------------------------------------------------------------
+-- Background music. Ids must be audio you are allowed to use: your own uploads, or tracks from
+-- Roblox's licensed library in the Creator Store (Audio, made by "Roblox"). See docs/MUSIC.md.
+----------------------------------------------------------------------
+Config.Music = {
+	Volume = 0.3,
+	Playlist = {} :: { { id: number, name: string } },
+	InvasionTrack = nil :: { id: number, name: string }?, -- optional, plays during invasions
+}
+
+----------------------------------------------------------------------
+-- Debug menu (playtesting). Only these players can open it or call debug actions.
+-- In Studio, whoever is testing is allowed when AllowInStudio is true.
+----------------------------------------------------------------------
+Config.Debug = {
+	AllowInStudio = true,
+	AllowGameOwner = true, -- game.CreatorId (user-owned games) / group owner rank 255
+	AllowedUserIds = {} :: { number }, -- add your Roblox UserId here for live servers
+	ToggleKey = Enum.KeyCode.F2,
+}
+
 Config.DataStoreName = "EggHeist_PlayerData_v1"
 Config.AutosaveSeconds = 120
 

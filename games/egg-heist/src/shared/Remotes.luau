@@ -18,6 +18,10 @@ local EVENTS = {
 	"EquipCosmetic",
 	"PlaceCreature",
 	"RemoveCreature",
+	"HealPet",
+	"HealPetInstant",
+	"DebugAction",
+	"DebugState",
 }
 local FUNCTIONS = { "GetState" }
 
