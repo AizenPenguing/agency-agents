@@ -2,7 +2,8 @@
 --   [ Heal 🪙30 (0:45) ] [ Heal now ⚡ Robux ]
 --   while healing:  [ 💚 Healing 0:23 ▓▓▓░░ ] [ Heal now ⚡ Robux ]
 -- Coin button  -> HealPet(uid)        (grey + red price when unaffordable; toast, nothing sent)
--- Robux button -> HealPetInstant(uid) (server prompts the developer product, or Notifies if not set up)
+-- Robux button -> HealPetInstant(uid) (server prompts the developer product, or Notifies if not set up;
+--                 with state.instantHeals > 0 it reads "Use free instant heal (N)" and heals without a purchase)
 -- Numbers come from Config.Heal / Config.DevProducts; the timer from creature.healEndsAt (server time).
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -241,7 +242,13 @@ function HealControls:update(c, now: number)
 		Theme.setButtonColor(self.coin, (affordable and not pending) and "green" or "grey")
 		self.coinHint.Text = ""
 	end
-	self.hint.Visible = not instantConfigured()
+	local free = Store.state.instantHeals or 0
+	local robuxText = free > 0 and string.format("Use free instant heal (%d)", free) or string.format("Heal now %s Robux", Theme.Icons.Robux)
+	if self.robuxCaption.Text ~= robuxText then
+		self.robuxCaption.Text = robuxText
+		Theme.setButtonColor(self.robux, free > 0 and "green" or "yellow")
+	end
+	self.hint.Visible = free <= 0 and not instantConfigured()
 end
 
 return HealControls

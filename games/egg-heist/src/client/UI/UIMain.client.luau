@@ -12,11 +12,14 @@ local Modal = require(UI.Modal)
 local Toasts = require(UI.Toasts)
 local HUD = require(UI.HUD)
 local Shop = require(UI.Shop)
-local CreaturesPanel = require(UI.CreaturesPanel)
+local PetsPanel = require(UI.PetsPanel)
 local HatchReveal = require(UI.HatchReveal)
 local InvasionBanner = require(UI.InvasionBanner)
 local CoinPopups = require(UI.CoinPopups)
 local ZoneBanner = require(UI.ZoneBanner)
+local TowerBars = require(UI.TowerBars)
+local DebugMenu = require(UI.DebugMenu)
+local Music = require(UI.Music)
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
@@ -55,10 +58,13 @@ Toasts.init(overlayGui)
 Modal.init(modalGui)
 HUD.init(hudGui)
 Shop.init()
-CreaturesPanel.init()
+PetsPanel.init()
 HatchReveal.init(revealGui)
 InvasionBanner.init(overlayGui, fxGui)
 ZoneBanner.init(overlayGui)
+TowerBars.init()
+DebugMenu.init() -- builds nothing unless DebugState says authorized
+Music.init() -- no-op when Config.Music has no tracks
 
 ----------------------------------------------------------------------
 -- Remotes (S -> C)
@@ -78,7 +84,8 @@ Net.on("ZoneEntered", function(zone)
 end)
 
 Net.on("Notify", function(kind, text)
-	Toasts.notify(kind, text)
+	-- players read "Pets"; catch any server text that still says "creature"
+	Toasts.notify(kind, type(text) == "string" and Theme.petify(text) or text)
 end)
 
 Net.on("ShopOpen", function()
@@ -138,7 +145,8 @@ task.spawn(function()
 end)
 
 ----------------------------------------------------------------------
--- Hotkeys: B = shop, C = creatures (CAS ignores keys while typing in chat)
+-- Hotkeys: B = shop, P = pets (C kept as an alias), F2 = debug (DebugMenu, authorized only).
+-- CAS ignores keys while typing in chat / a TextBox.
 ----------------------------------------------------------------------
 local function hotkey(panelName: string)
 	return function(_, inputState)
@@ -150,7 +158,7 @@ local function hotkey(panelName: string)
 	end
 end
 ContextActionService:BindAction("EggHeist_ToggleShop", hotkey("Shop"), false, Enum.KeyCode.B)
-ContextActionService:BindAction("EggHeist_ToggleCreatures", hotkey("Creatures"), false, Enum.KeyCode.C)
+ContextActionService:BindAction("EggHeist_TogglePets", hotkey("Pets"), false, Enum.KeyCode.P, Enum.KeyCode.C)
 
 ----------------------------------------------------------------------
 -- One ticker for every countdown (no per-frame work)
@@ -160,6 +168,10 @@ task.spawn(function()
 		local now = workspace:GetServerTimeNow()
 		HUD.tick(now)
 		InvasionBanner.tick(now)
+		PetsPanel.tick(now)
+		Shop.tick(now)
+		TowerBars.tick(now)
+		DebugMenu.tick(now)
 		task.wait(0.2)
 	end
 end)

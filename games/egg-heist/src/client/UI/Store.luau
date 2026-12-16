@@ -32,6 +32,8 @@ local function sanitize(s: any)
 	s.towerMaxHp = tonumber(s.towerMaxHp)
 	s.towerDestroyed = s.towerDestroyed == true
 	s.plotIndex = tonumber(s.plotIndex)
+	s.instantHeals = tonumber(s.instantHeals) or 0
+	s.isDebugger = s.isDebugger == true
 	if type(s.carrying) ~= "table" then
 		s.carrying = nil
 	end
