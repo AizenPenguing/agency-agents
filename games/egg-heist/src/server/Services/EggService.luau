@@ -29,7 +29,6 @@ local EggService = {}
 EggService.CarrierChanged = Signal.new() -- (zoneIndex)
 
 local Services
-local pedestals = {} -- list of { key, zoneIndex, zoneId, index, part, egg }
 local eggs = {} -- [rec] = true (every live egg record)
 local carriedBy = {} -- [Player] = rec
 local lastPos = {} -- [Player] = Vector3 (last valid carrier position)
@@ -199,12 +198,16 @@ function EggService.tryPickup(player: Player, rec)
 	local headTop = if head and head:IsA("BasePart") then (head.Position.Y + head.Size.Y / 2 - root.Position.Y) else 2.5
 	local size = rec.model:GetExtentsSize()
 	rec.returnToken = nil
+	-- a classic Weld (not WeldConstraint) so the client animator can bob the egg via C0/C1
+	local offset = CFrame.new(0, headTop + size.Y / 2 + 0.4, 0)
 	shell.Anchored = true
-	rec.model:PivotTo(root.CFrame * CFrame.new(0, headTop + size.Y / 2 + 0.4, 0))
-	local weld = Instance.new("WeldConstraint")
+	rec.model:PivotTo(root.CFrame * offset)
+	local weld = Instance.new("Weld")
 	weld.Name = "CarryWeld"
 	weld.Part0 = root
 	weld.Part1 = shell
+	weld.C0 = offset
+	weld.C1 = CFrame.identity
 	weld.Parent = shell
 	shell.Anchored = false
 	rec.weld = weld
@@ -357,7 +360,6 @@ function EggService.start()
 					part = part,
 					egg = nil,
 				}
-				table.insert(pedestals, ped)
 				spawnEgg(ped)
 			end
 		end

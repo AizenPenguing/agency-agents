@@ -163,6 +163,7 @@ Config.Player = {
 
 Config.TowerSlots = { Start = 3, Max = 8 }
 Config.HatchPads = 4
+Config.MaxCreatures = 60 -- inventory cap (hatched creatures per player)
 
 -- Each upgrade: list of { cost, value } per level. Level 0 = base (no purchase).
 Config.Upgrades = {
