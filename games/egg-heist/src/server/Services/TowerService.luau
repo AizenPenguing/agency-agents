@@ -291,10 +291,41 @@ end
 local function towerFor(plotIndex: number)
 	local t = towers[plotIndex]
 	if not t then
-		t = { hp = maxTowerHp(), destroyed = false, lossTaken = false, dirty = true }
+		t = { hp = maxTowerHp(), destroyed = false, lossTaken = false, dirty = true, visualStage = -1 }
 		towers[plotIndex] = t
 	end
 	return t
+end
+
+-- Plot.Tower.Damage parts carry DamageStage (1: <= 50% HP, 2: <= 25% HP or destroyed) and
+-- ShownTransparency; SmokeSource.DamageSmoke is enabled for stage 2. stage 0 hides everything.
+local function setDamageVisual(plotIndex: number, stage: number)
+	local folder = MapUtil.find(MapUtil.getPlot(plotIndex), "Tower", "Damage")
+	if not folder then
+		return
+	end
+	for _, d in folder:GetDescendants() do
+		if d:IsA("BasePart") then
+			local partStage = tonumber(d:GetAttribute("DamageStage")) or 2
+			local shown = stage >= partStage
+			local shownT = tonumber(d:GetAttribute("ShownTransparency")) or 0
+			d.Transparency = if shown then shownT else 1
+		elseif d:IsA("Smoke") or d:IsA("ParticleEmitter") or d:IsA("Fire") then
+			local holder = d.Parent
+			local partStage = holder and tonumber(holder:GetAttribute("DamageStage")) or 2
+			d.Enabled = stage >= partStage
+		end
+	end
+end
+
+local function damageStage(t): number
+	local frac = t.hp / maxTowerHp()
+	if t.destroyed or frac <= 0.25 then
+		return 2
+	elseif frac <= 0.5 then
+		return 1
+	end
+	return 0
 end
 
 local function flushTowerAttributes()
@@ -306,6 +337,11 @@ local function flushTowerAttributes()
 				plot:SetAttribute("TowerHp", math.ceil(t.hp))
 				plot:SetAttribute("TowerMaxHp", maxTowerHp())
 				plot:SetAttribute("TowerDestroyed", t.destroyed)
+			end
+			local stage = damageStage(t)
+			if stage ~= t.visualStage then
+				t.visualStage = stage
+				setDamageVisual(plotIndex, stage)
 			end
 			local owner = Services.Plot.getOwner(plotIndex)
 			if owner then
@@ -449,6 +485,7 @@ local function teardownPlot(player: Player, plotIndex: number)
 	end
 	placed[player] = nil
 	towers[plotIndex] = nil
+	setDamageVisual(plotIndex, 0)
 	local plot = MapUtil.getPlot(plotIndex)
 	if plot then
 		plot:SetAttribute("TowerHp", nil)
