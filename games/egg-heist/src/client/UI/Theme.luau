@@ -387,6 +387,11 @@ function Theme.formatTime(seconds: number): string
 	return string.format("%d:%02d", s // 60, s % 60)
 end
 
+-- Escape user/server text before inserting it into a RichText string.
+function Theme.escape(s: string): string
+	return (s:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
+end
+
 function Theme.toHex(c: Color3): string
 	return string.format("#%02X%02X%02X", math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5))
 end
