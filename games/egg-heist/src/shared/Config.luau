@@ -130,6 +130,7 @@ Config.Waves = {
 	-- spawn weights; deeper players face tougher waves via WaveLevel (see InvasionService)
 	Weights = { GoblinGrunt = 40, BoneBat = 25, SlimeBlob = 18, ShadowWolf = 10, CrystalGolem = 5, Hydraling = 2 },
 	WallAttackInterval = 1.0, -- monsters at the wall hit a random creature this often
+	MaxAlivePerPlot = 8, -- spawning pauses while this many monsters are alive on one plot
 }
 
 ----------------------------------------------------------------------

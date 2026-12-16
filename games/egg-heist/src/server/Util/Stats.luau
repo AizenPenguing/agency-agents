@@ -5,13 +5,15 @@ local Config = require(ReplicatedStorage.Shared.Config)
 
 local Stats = {}
 
-local DEFAULT_UPGRADE_VALUE: { [string]: number } = {
-	WalkSpeed = Config.Player.BaseWalkSpeed,
-	Defense = 1,
-	Damage = 1,
-	TowerSlots = Config.TowerSlots.Start,
-	HatchSpeed = 1,
-}
+-- Read live (Config can be tuned at runtime by the debug menu), so no values are cached here.
+local function defaultUpgradeValue(key: string): number
+	if key == "WalkSpeed" then
+		return Config.Player.BaseWalkSpeed
+	elseif key == "TowerSlots" then
+		return Config.TowerSlots.Start
+	end
+	return 1
+end
 
 function Stats.upgradeLevel(data: any, key: string): number
 	local upgrades = data and data.upgrades
@@ -26,7 +28,7 @@ function Stats.upgradeValue(data: any, key: string): number
 	if lvl > 0 and cfg and cfg.levels[lvl] then
 		return cfg.levels[lvl].value
 	end
-	return DEFAULT_UPGRADE_VALUE[key] or 1
+	return defaultUpgradeValue(key)
 end
 
 function Stats.towerSlots(data: any): number

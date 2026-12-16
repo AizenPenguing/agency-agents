@@ -20,6 +20,7 @@ local DATA_VERSION = 1
 local MAX_RETRIES = 4
 local MIN_SAVE_GAP = 7
 local SHUTDOWN_TIMEOUT = 25
+local MAX_RECEIPTS = 50 -- processed developer-product PurchaseIds kept per player (idempotency)
 
 local DataService = {}
 DataService.DATA_VERSION = DATA_VERSION
@@ -100,8 +101,13 @@ function DataService.defaultData()
 		-- { eggId, rarity, endsAtUnix (os.time), duration }
 		hatching = {},
 		stats = { eggsStolen = 0, monstersKilled = 0 },
+		-- PurchaseIds of granted developer-product receipts, oldest first (bounded MAX_RECEIPTS)
+		processedReceipts = {},
+		-- Instant heals bought while no pet was injured; spent by the next HealPetInstant
+		instantHeals = 0,
 	}
 end
+DataService.MAX_RECEIPTS = MAX_RECEIPTS
 
 local function num(v, default: number): number
 	v = tonumber(v)
@@ -168,6 +174,7 @@ function DataService.migrate(raw: any)
 			if type(uid) == "string" and type(c) == "table" and Config.Creatures[c.id] and Config.RarityStatMultiplier[c.rarity] then
 				local maxHp, damage = Stats.creatureStats(c.id, c.rarity)
 				local injured = math.max(0, math.floor(num(c.injuredWaves, 0)))
+				local healEndsAt = if injured > 0 and tonumber(c.healEndsAt) then num(c.healEndsAt, 0) else nil
 				local slot = tonumber(c.slot)
 				if slot and (slot ~= math.floor(slot) or slot < 1 or slot > maxSlots or usedSlots[slot] or injured > 0) then
 					slot = nil
@@ -184,6 +191,7 @@ function DataService.migrate(raw: any)
 					damage = damage,
 					slot = slot,
 					injuredWaves = injured,
+					healEndsAt = healEndsAt, -- workspace:GetServerTimeNow() based (Unix epoch), survives servers
 				}
 			end
 		end
@@ -216,6 +224,20 @@ function DataService.migrate(raw: any)
 		data.stats.eggsStolen = math.max(0, math.floor(num(raw.stats.eggsStolen, 0)))
 		data.stats.monstersKilled = math.max(0, math.floor(num(raw.stats.monstersKilled, 0)))
 	end
+
+	if type(raw.processedReceipts) == "table" then
+		local list = {}
+		for _, id in raw.processedReceipts do
+			if type(id) == "string" and #id > 0 and #id <= 128 then
+				table.insert(list, id)
+			end
+		end
+		local first = math.max(1, #list - MAX_RECEIPTS + 1)
+		for i = first, #list do
+			table.insert(data.processedReceipts, list[i])
+		end
+	end
+	data.instantHeals = math.clamp(math.floor(num(raw.instantHeals, 0)), 0, 1000)
 
 	data.version = DATA_VERSION
 	return data
@@ -267,13 +289,14 @@ local function loadProfile(player: Player)
 	end
 end
 
-local function saveProfile(profile, isFinal: boolean)
+-- Returns true when the data is known to be stored (DataStore or, in memory mode, the memory copy).
+local function saveProfile(profile, isFinal: boolean): boolean
 	if not profile.canSave then
-		return
+		return false
 	end
 	if memoryMode or not store then
 		memoryStore[profile.userId] = deepCopy(profile.data)
-		return
+		return true
 	end
 	while profile.saving do
 		task.wait(0.2)
@@ -281,7 +304,7 @@ local function saveProfile(profile, isFinal: boolean)
 	local gap = os.clock() - profile.lastSave
 	if gap < MIN_SAVE_GAP then
 		if not isFinal then
-			return
+			return false
 		end
 		task.wait(MIN_SAVE_GAP - gap)
 	end
@@ -303,10 +326,12 @@ local function saveProfile(profile, isFinal: boolean)
 		if RunService:IsStudio() and isApiAccessError(err) then
 			enableMemoryMode(tostring(err))
 			memoryStore[profile.userId] = deepCopy(profile.data)
-		else
-			warn("[DataService] Save failed for " .. profile.userId .. ": " .. tostring(err))
+			return true
 		end
+		warn("[DataService] Save failed for " .. profile.userId .. ": " .. tostring(err))
+		return false
 	end
+	return true
 end
 
 local function releaseProfile(player: Player)
@@ -352,6 +377,59 @@ function DataService.getLoadedPlayers(): { Player }
 		end
 	end
 	return list
+end
+
+-- Save right away (waits out the per-key write gap). Yields. Returns true if the data is stored.
+-- Used by ProcessReceipt: a purchase is only reported as granted once it has been saved.
+function DataService.saveNow(player: Player): boolean
+	local profile = profiles[player]
+	if not profile or profile.releasing then
+		return false
+	end
+	local ok, result = pcall(saveProfile, profile, true)
+	if not ok then
+		warn("[DataService] saveNow error: " .. tostring(result))
+		return false
+	end
+	return result == true
+end
+
+-- Has this developer-product PurchaseId already been granted to the player?
+function DataService.hasReceipt(player: Player, purchaseId: string): boolean
+	local data = DataService.get(player)
+	if not data then
+		return false
+	end
+	for _, id in data.processedReceipts do
+		if id == purchaseId then
+			return true
+		end
+	end
+	return false
+end
+
+function DataService.addReceipt(player: Player, purchaseId: string)
+	local data = DataService.get(player)
+	if not data then
+		return
+	end
+	table.insert(data.processedReceipts, purchaseId)
+	while #data.processedReceipts > MAX_RECEIPTS do
+		table.remove(data.processedReceipts, 1)
+	end
+end
+
+-- Debug: wipe the player's progress to defaults. Processed receipts are kept so a reset can
+-- never cause a developer product to be granted twice. Callers must rebuild world state.
+function DataService.resetData(player: Player)
+	local profile = profiles[player]
+	if not profile then
+		return nil
+	end
+	local fresh = DataService.defaultData()
+	fresh.processedReceipts = profile.data.processedReceipts or {}
+	profile.data = fresh
+	return fresh
 end
 
 function DataService.isMemoryMode(): boolean

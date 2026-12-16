@@ -1,6 +1,6 @@
 -- HatchReveal: EggEvent "Hatched" popup. <= 3.5 s, tap anywhere to skip.
 -- Timeline: dim -> egg wobbles x3 -> white flash -> sunburst + creature + rarity banner -> buttons.
--- Buttons: "Awesome!" (close) and "Place on Tower" (opens Creatures panel with it selected).
+-- Buttons: "Awesome!" (close) and "Place on Tower" (opens the Pets panel with it selected).
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -434,7 +434,7 @@ local function play(info)
 		local def = info.creatureId and Config.Creatures[info.creatureId]
 		creatureIcon.Text = Theme.icon(def and def.family, Theme.Icons.Hatched)
 	end
-	rarityLabel.Text = string.format("★ %s ★", string.upper(info.rarity))
+	rarityLabel.Text = string.format("★ NEW %s PET! ★", string.upper(info.rarity))
 	rarityLabel.TextColor3 = Color3.new(1, 1, 1)
 	nameLabel.Text = string.upper(Store.creatureName(info.creatureId))
 	statsLabel.Text = statsText(info)
@@ -546,7 +546,7 @@ function HatchReveal.close(placeNow: boolean)
 		GuiService.SelectedObject = nil
 	end
 	if placeNow and info then
-		Modal.open("Creatures", { selectUid = info.uid, selectId = info.creatureId })
+		Modal.open("Pets", { selectUid = info.uid, selectId = info.creatureId })
 	end
 	local nextInfo = table.remove(queue, 1)
 	if nextInfo then

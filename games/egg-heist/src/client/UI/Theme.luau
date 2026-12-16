@@ -66,7 +66,14 @@ Theme.Icons = {
 	Egg = "🥚",
 	Hatched = "🐣",
 	Shop = "🛒",
-	Creatures = "🐉",
+	Creatures = "🐾", -- legacy key; player-facing name is "Pets"
+	Pets = "🐾",
+	Heal = "💚",
+	Robux = "⚡",
+	Tower = "🏰",
+	Debug = "🛠",
+	MusicOn = "🔊",
+	MusicOff = "🔇",
 	Settings = "⚙️",
 	Lock = "🔒",
 	Heart = "❤️",
@@ -385,6 +392,13 @@ end
 function Theme.formatTime(seconds: number): string
 	local s = math.max(0, math.ceil(seconds))
 	return string.format("%d:%02d", s // 60, s % 60)
+end
+
+-- Player-facing naming: code says "creature", players read "Pet" (ARCHITECTURE v0.2).
+-- Used on Config text and server Notify text so stray "creature" wording never reaches the screen.
+function Theme.petify(s: string): string
+	return (s:gsub("Creatures", "Pets"):gsub("creatures", "pets"):gsub("CREATURES", "PETS")
+		:gsub("Creature", "Pet"):gsub("creature", "pet"):gsub("CREATURE", "PET"))
 end
 
 -- Escape user/server text before inserting it into a RichText string.
