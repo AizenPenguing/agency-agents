@@ -54,6 +54,7 @@ function StateService.snapshot(player: Player)
 			damage = c.damage,
 			slot = c.slot,
 			injuredWaves = c.injuredWaves,
+			healEndsAt = c.healEndsAt, -- server time (workspace:GetServerTimeNow) while a coin heal runs
 		}
 	end
 
@@ -73,6 +74,8 @@ function StateService.snapshot(player: Player)
 		end
 	end
 
+	local tower = Services.Tower.getTowerState(player)
+
 	return {
 		coins = data.coins,
 		plotIndex = Services.Plot.getPlotIndex(player),
@@ -84,6 +87,11 @@ function StateService.snapshot(player: Player)
 		hatching = hatching,
 		carrying = Services.Egg.getCarrying(player),
 		stats = copyFlat(data.stats),
+		towerHp = tower.hp,
+		towerMaxHp = tower.maxHp,
+		towerDestroyed = tower.destroyed,
+		isDebugger = Services.Debug.isAuthorized(player),
+		instantHeals = data.instantHeals or 0, -- prepaid instant heals (bought with no pet injured)
 	}
 end
 

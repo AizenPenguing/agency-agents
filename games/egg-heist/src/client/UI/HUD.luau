@@ -1,5 +1,5 @@
--- HUD: always-on screen. Coins pill, hatching pill, cycle timer + zone chip (top-centre),
--- round menu buttons (left-middle), carrying banner (bottom-centre).
+-- HUD: always-on screen. Coins pill, hatching pill, cycle timer + zone chip + tower HP bar (top-centre),
+-- round menu buttons (left-middle: Shop, Pets, Music, Settings), carrying banner (bottom-centre).
 -- Layout table: docs/UI_SPEC.md §3.1. Sizes are computed in pixels from the viewport on resize.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -10,6 +10,7 @@ local Theme = require(script.Parent.Theme)
 local Store = require(script.Parent.Store)
 local Modal = require(script.Parent.Modal)
 local Toasts = require(script.Parent.Toasts)
+local Music = require(script.Parent.Music)
 
 local HUD = {}
 
@@ -23,6 +24,9 @@ local zoneChip, zoneLabel, zoneStroke
 local menuStack
 local menuButtons = {} -- name -> { button, badge, hint }
 local carryBanner, carryTitle, carrySub, carryStroke
+local towerFrame, towerFill, towerLabel, towerStroke, towerFlash
+local towerShownHp = nil -- last hp we drew (for damage shake)
+local timerH = 40
 
 local lastSecond = -1
 local lastPhaseShown = nil
@@ -219,12 +223,71 @@ local function buildMenu(gui: ScreenGui)
 	menuButton("Shop", Theme.Icons.Shop, "Shop", "B", 1, function()
 		Modal.toggle("Shop")
 	end)
-	menuButton("Creatures", Theme.Icons.Creatures, "Creatures", "C", 2, function()
-		Modal.toggle("Creatures")
+	menuButton("Pets", Theme.Icons.Pets, "Pets", "P", 2, function()
+		Modal.toggle("Pets")
 	end)
-	menuButton("Settings", Theme.Icons.Settings, "Settings", nil, 3, function()
+	local musicBtn = menuButton("Music", Music.isMuted() and Theme.Icons.MusicOff or Theme.Icons.MusicOn, "Music", nil, 3, function()
+		Music.toggleMuted()
+	end)
+	local function syncMusic(muted: boolean)
+		local icon = musicBtn:FindFirstChild("Icon")
+		if icon and icon:IsA("TextLabel") then
+			icon.Text = muted and Theme.Icons.MusicOff or Theme.Icons.MusicOn
+		end
+		Theme.setButtonColor(musicBtn, muted and "grey" or "blue")
+		Theme.punch(musicBtn, 1.12, 0.3)
+	end
+	Music.mutedChanged:Connect(syncMusic)
+	if Music.isMuted() then
+		Theme.setButtonColor(musicBtn, "grey")
+	end
+	menuButton("Settings", Theme.Icons.Settings, "Settings", nil, 4, function()
 		Toasts.notify("info", "Settings are coming soon!")
 	end)
+end
+
+local function buildTower(gui: ScreenGui)
+	towerFrame = Theme.create("Frame", {
+		Name = "TowerHp",
+		AnchorPoint = Vector2.new(0.5, 0),
+		BackgroundColor3 = C.PanelDark,
+		BackgroundTransparency = 0.05,
+		BorderSizePixel = 0,
+		Visible = false,
+		Parent = gui,
+	})
+	Theme.corner(towerFrame, 0.5)
+	towerStroke = Theme.stroke(towerFrame, 3, C.Stroke)
+	Theme.getScale(towerFrame)
+	local bg
+	bg, towerFill = Theme.bar({
+		Name = "Bar",
+		BackgroundColor3 = Color3.fromRGB(20, 20, 30),
+		Size = UDim2.new(1, -8, 1, -8),
+		Position = UDim2.fromOffset(4, 4),
+		Parent = towerFrame,
+	}, C.Hp)
+	local bgStroke = bg:FindFirstChildOfClass("UIStroke")
+	if bgStroke then
+		bgStroke:Destroy()
+	end
+	towerFlash = Theme.create("Frame", {
+		Name = "Flash",
+		BackgroundColor3 = Color3.new(1, 1, 1),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		Size = UDim2.fromScale(1, 1),
+		Parent = towerFrame,
+	})
+	Theme.corner(towerFlash, 0.5)
+	towerLabel = Theme.label({
+		Name = "Text",
+		Size = UDim2.fromScale(0.92, 0.8),
+		Position = UDim2.fromScale(0.04, 0.1),
+		MaxTextSize = 30,
+		StrokeThickness = 2,
+		Parent = towerFrame,
+	})
 end
 
 local function buildCarry(gui: ScreenGui)
@@ -283,11 +346,13 @@ local function relayout(l)
 	hatchPill.Size = UDim2.fromOffset(pillH * 3.6, pillH * 0.82)
 	hatchPill.Position = UDim2.new(0.01, 0, 0, top + 12 + pillH)
 
-	local timerH = math.max(32, vp.Y * (l.compact and 0.08 or 0.065))
+	timerH = math.max(32, vp.Y * (l.compact and 0.08 or 0.065))
 	timerFrame.Size = UDim2.fromOffset(math.min(vp.X * 0.5, timerH * 4.4), timerH)
 	timerFrame.Position = UDim2.new(0.5, 0, 0, 8)
 	zoneChip.Size = UDim2.fromOffset(math.min(vp.X * 0.45, timerH * 3.8), timerH * 0.58)
 	zoneChip.Position = UDim2.new(0.5, 0, 0, 14 + timerH)
+	towerFrame.Size = UDim2.fromOffset(math.min(vp.X * 0.5, timerH * 4.4), math.max(24, timerH * 0.55))
+	HUD.positionTower()
 
 	-- menu buttons: >= 44 px tap targets
 	local btn = math.max(48, vp.Y * (l.compact and 0.12 or 0.075))
@@ -356,7 +421,7 @@ end
 
 local function updateBadges()
 	local s = Store.state
-	-- Creatures: a healthy creature in inventory and a free unlocked slot
+	-- Pets: a healthy pet in inventory and a free unlocked slot
 	local placeable = false
 	if Store.firstFreeSlot() then
 		for _, c in Store.inventory() do
@@ -366,7 +431,7 @@ local function updateBadges()
 			end
 		end
 	end
-	menuButtons.Creatures.badge.Visible = placeable
+	menuButtons.Pets.badge.Visible = placeable
 	-- Shop: any upgrade affordable right now
 	local affordable = false
 	for key, def in Config.Upgrades do
@@ -484,7 +549,77 @@ local function onZone(zone: number)
 	else
 		zoneChip.Visible = false
 	end
+	HUD.positionTower()
 	updateCarry()
+end
+
+----------------------------------------------------------------------
+-- tower HP (PlayerState.towerHp / towerMaxHp / towerDestroyed), Warning + Invasion only
+----------------------------------------------------------------------
+function HUD.positionTower()
+	if not towerFrame then
+		return
+	end
+	local y = 8 + timerH + 6
+	if zoneChip.Visible then
+		y += timerH * 0.58 + 6
+	end
+	towerFrame.Position = UDim2.new(0.5, 0, 0, y)
+end
+
+local function towerPhase(): boolean
+	local phase = Store.cycle.phase
+	return phase == "Warning" or phase == "Invasion"
+end
+
+local function updateTower(now: number)
+	local s = Store.state
+	local max = s.towerMaxHp or (s.towerHp and Config.Tower and Config.Tower.MaxHp) or nil
+	local hp = s.towerHp
+	if not towerPhase() or not hp or not max or max <= 0 then
+		towerFrame.Visible = false
+		towerShownHp = hp
+		return
+	end
+	local wasVisible = towerFrame.Visible
+	towerFrame.Visible = true
+	local pct = math.clamp(hp / max, 0, 1)
+	local destroyed = s.towerDestroyed or hp <= 0
+	towerFill.Size = UDim2.fromScale(pct, 1)
+	local text
+	if destroyed then
+		text = string.format("%s TOWER DESTROYED", Theme.Icons.Tower)
+		towerFill.BackgroundColor3 = C.Grey
+		towerStroke.Color = C.Red
+		towerLabel.TextColor3 = Color3.fromRGB(255, 150, 150)
+	else
+		text = string.format("%s Tower %s/%s", Theme.Icons.Tower, Theme.formatNumber(hp), Theme.formatNumber(max))
+		towerLabel.TextColor3 = C.Text
+		if pct < 0.25 then
+			-- red flashing (driven by the 0.2 s ticker: ~2.5 Hz)
+			local on = math.floor(now * 2.5) % 2 == 0
+			towerFill.BackgroundColor3 = on and C.HpLow or Color3.fromRGB(140, 25, 25)
+			towerStroke.Color = on and C.Red or C.Stroke
+		else
+			towerFill.BackgroundColor3 = C.HpLow:Lerp(C.Hp, math.clamp((pct - 0.25) / 0.5, 0, 1))
+			towerStroke.Color = C.Stroke
+		end
+	end
+	if towerLabel.Text ~= text then
+		towerLabel.Text = text
+	end
+	if not wasVisible then
+		Theme.punch(towerFrame, 1.2, 0.35)
+	elseif towerShownHp and hp < towerShownHp then
+		-- took damage: shake + white flash
+		Theme.shake(towerFrame)
+		towerFlash.BackgroundTransparency = 0.35
+		Theme.tween(towerFlash, 0.3, { BackgroundTransparency = 1 })
+		if destroyed then
+			Theme.punch(towerFrame, 1.3, 0.5)
+		end
+	end
+	towerShownHp = hp
 end
 
 function HUD.tick(now: number)
@@ -493,12 +628,14 @@ function HUD.tick(now: number)
 	end
 	updateTimer(now)
 	updateHatching(now)
+	updateTower(now)
 end
 
 function HUD.init(gui: ScreenGui)
 	buildCoins(gui)
 	buildTimer(gui)
 	buildMenu(gui)
+	buildTower(gui)
 	buildCarry(gui)
 	Theme.layoutChanged:Connect(relayout)
 	relayout(Theme.layout)

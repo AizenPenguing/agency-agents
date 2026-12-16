@@ -9,6 +9,9 @@
 --   "Delivered" handed to HatchService; the pedestal refills after Config.EggRespawnSeconds
 --
 -- Fires CarrierChanged(zoneIndex) whenever who-carries-what changes for a zone (GuardianService).
+--
+-- Debug eggs (giveDebugEgg) have no pedestal: guardians ignore them, and if dropped / returned
+-- they simply vanish.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -152,8 +155,21 @@ local function detachFromCarrier(rec)
 	return carrier
 end
 
+local function destroyDebugEgg(rec, reason: string)
+	local carrier = detachFromCarrier(rec)
+	rec.state = "Delivered"
+	rec.returnToken = nil
+	eggs[rec] = nil
+	rec.model:Destroy()
+	fireEggEvent(carrier or rec.lastCarrier, "Returned", payloadFor(rec, { reason = reason }))
+end
+
 local function returnToPedestal(rec, reason: string)
 	if not eggs[rec] or rec.state == "Pedestal" or rec.state == "Delivered" then
+		return
+	end
+	if rec.debug then
+		destroyDebugEgg(rec, reason)
 		return
 	end
 	local zoneIndex = rec.zoneIndex
@@ -165,6 +181,8 @@ local function returnToPedestal(rec, reason: string)
 	fireEggEvent(carrier or rec.lastCarrier, "Returned", payloadFor(rec, { reason = reason }))
 	EggService.CarrierChanged:Fire(zoneIndex)
 end
+
+local attachToPlayer
 
 ----------------------------------------------------------------------
 -- Public API
@@ -192,7 +210,11 @@ function EggService.tryPickup(player: Player, rec)
 	if (root.Position - shell.Position).Magnitude > PICKUP_MAX_DISTANCE then
 		return
 	end
+	attachToPlayer(player, rec, char, root, shell)
+end
 
+-- Weld `rec` above the player's head and mark it carried.
+attachToPlayer = function(player: Player, rec, char: Model, root: BasePart, shell: BasePart)
 	-- weld the egg above the head
 	local head = char:FindFirstChild("Head")
 	local headTop = if head and head:IsA("BasePart") then (head.Position.Y + head.Size.Y / 2 - root.Position.Y) else 2.5
@@ -238,6 +260,10 @@ function EggService.drop(player: Player, position: Vector3?, reason: string?)
 	lastPos[player] = nil
 
 	local ground = pos and MapUtil.groundBelow(pos, { rec.model })
+	if rec.debug then
+		destroyDebugEgg(rec, reason or "dropped")
+		return
+	end
 	if not ground or ground.Z < Config.World.RedLineZ then
 		-- fell into the void or was dropped in the safe area: straight back home
 		rec.state = "Dropped" -- so returnToPedestal accepts it
@@ -272,10 +298,12 @@ function EggService.takeForDelivery(player: Player): (string?, string?, number?)
 	eggs[rec] = nil
 	rec.model:Destroy()
 	local ped = rec.pedestal
-	if ped.egg == rec then
-		ped.egg = nil
+	if ped and not rec.debug then
+		if ped.egg == rec then
+			ped.egg = nil
+		end
+		scheduleRespawn(ped)
 	end
-	scheduleRespawn(ped)
 	local data = Services.Data.get(player)
 	if data then
 		data.stats.eggsStolen += 1
@@ -309,11 +337,72 @@ end
 function EggService.getCarriersForZone(zoneIndex: number): { Player }
 	local list = {}
 	for player, rec in carriedBy do
-		if rec.zoneIndex == zoneIndex and player.Parent == Players then
+		if rec.zoneIndex == zoneIndex and not rec.debug and player.Parent == Players then
 			table.insert(list, player)
 		end
 	end
 	return list
+end
+
+-- Debug: put a fresh egg of `rarity` in the player's hands as if stolen (no pedestal; guardians
+-- ignore it). Returns false + reason on failure.
+function EggService.giveDebugEgg(player: Player, rarity: string): (boolean, string?)
+	if not Config.HatchSeconds[rarity] then
+		return false, "Unknown rarity."
+	end
+	if carriedBy[player] then
+		return false, "You are already carrying an egg."
+	end
+	local char, root = MapUtil.getAliveCharacter(player)
+	if not char or not root then
+		return false, "No character."
+	end
+	-- deepest zone whose pool contains this rarity decides which egg ids are possible
+	local zoneIndex = 1
+	for i, zoneCfg in Config.Zones do
+		if zoneCfg.eggPool and (zoneCfg.eggPool[rarity] or 0) > 0 then
+			zoneIndex = i
+		end
+	end
+	local zoneCfg = Config.Zones[zoneIndex]
+	local eggId = Weighted.choice(Config.ZoneEggs[zoneCfg.id] or {}) or "SproutDinoEgg"
+	local model = ModelFactory.egg(eggId, rarity)
+	local shell = model.PrimaryPart
+	if not shell then
+		model:Destroy()
+		return false, "Egg model has no PrimaryPart."
+	end
+	model.Name = "Egg_Debug"
+	for _, d in model:GetDescendants() do
+		if d:IsA("BasePart") then
+			d.CanCollide = false
+			d.CanTouch = false
+			d.Massless = true
+			d.Anchored = false
+		end
+	end
+	model:SetAttribute("Carried", false)
+	model:SetAttribute("HatchProgress", 0)
+	shell.Anchored = true
+	model:PivotTo(root.CFrame)
+	model.Parent = MapUtil.runtimeFolder("Eggs")
+	local rec = {
+		model = model,
+		eggId = eggId,
+		rarity = rarity,
+		zoneIndex = zoneIndex,
+		pedestal = nil,
+		debug = true,
+		state = "Dropped",
+		carrier = nil,
+		lastCarrier = nil,
+		weld = nil,
+		prompt = nil,
+		returnToken = nil,
+	}
+	eggs[rec] = true
+	attachToPlayer(player, rec, char, root, shell)
+	return true
 end
 
 -- Is any egg of this zone currently carried (used by guardians)?

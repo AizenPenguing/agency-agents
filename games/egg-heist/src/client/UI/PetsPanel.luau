@@ -1,6 +1,8 @@
--- CreaturesPanel: tower slots (left) + inventory (right) + detail bar (bottom).
+-- PetsPanel: tower slots (left) + inventory (right) + detail bar (bottom).
+-- Code/data name is "creature" (state.creatures, PlaceCreature); every player-facing string says "Pet".
 -- Tap-to-select then tap-a-slot (no drag; works on touch and gamepad).
--- Sends PlaceCreature(uid, slot) and RemoveCreature(slot).
+-- Sends PlaceCreature(uid, slot), RemoveCreature(slot); injured pets get HealControls
+-- (HealPet(uid) / HealPetInstant(uid)) in the detail bar.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
@@ -10,8 +12,9 @@ local Store = require(script.Parent.Store)
 local Modal = require(script.Parent.Modal)
 local Toasts = require(script.Parent.Toasts)
 local Net = require(script.Parent.Net)
+local HealControls = require(script.Parent.HealControls)
 
-local CreaturesPanel = {}
+local PetsPanel = {}
 
 local C = Theme.Colors
 local MAX_SLOTS = Config.TowerSlots.Max
@@ -83,19 +86,19 @@ local function onSlotClicked(i: number)
 		local c = findCreature(selection.uid)
 		if c and not c.slot then
 			if (c.injuredWaves or 0) > 0 then
-				Toasts.notify("warning", string.format("%s is injured and needs to rest.", Store.creatureName(c.id)))
+				Toasts.notify("warning", string.format("%s is injured! Heal it below or let it rest.", Store.creatureName(c.id)))
 				Theme.sfx("error")
 			else
 				Net.fire("PlaceCreature", c.uid, i)
 				Theme.punch(slots[i].button, 1.15, 0.35)
 			end
 		elseif c and c.slot then
-			-- moving a placed creature to another free slot: remove then place (server validates)
+			-- moving a placed pet to another free slot: remove then place (server validates)
 			Net.fire("RemoveCreature", c.slot)
 			Net.fire("PlaceCreature", c.uid, i)
 		end
 	else
-		Toasts.notify("info", "Pick a creature on the right, then tap a slot.")
+		Toasts.notify("info", "Pick a pet on the right, then tap a slot.")
 	end
 	refresh()
 end
@@ -198,7 +201,7 @@ local function refreshSlot(i: number, occupant)
 	Theme.setStrokeThickness(rec.stroke, selected and 6 or 3)
 	local newUid = occupant and occupant.uid or nil
 	if newUid and newUid ~= rec.uid then
-		Theme.punch(rec.button, 1.2, 0.4) -- creature just landed here
+		Theme.punch(rec.button, 1.2, 0.4) -- pet just landed here
 	end
 	rec.uid = newUid
 end
@@ -289,7 +292,7 @@ local function refreshRow(rec, c, order: number)
 	rec.name.Text = Store.creatureName(c.id)
 	rec.name.TextColor3 = injured and C.Grey or color
 	if injured then
-		rec.info.Text = string.format('<font color="#FF8A8A">%s Injured: %d wave%s</font>', Theme.Icons.Injured, c.injuredWaves, c.injuredWaves == 1 and "" or "s")
+		rec.info.Text = HealControls.statusText(c, workspace:GetServerTimeNow())
 	else
 		rec.info.Text = string.format('<font color="%s">%s</font>', Theme.toHex(color), Theme.escape(c.rarity or "Common"))
 	end
@@ -316,6 +319,15 @@ local function setDetailButtons(primaryText: string?, primaryColor: string?, sec
 	end
 end
 
+-- Injured pet selected: heal controls replace the right-hand buttons, the text column narrows.
+local function setDetailHeal(c)
+	local on = c ~= nil
+	detail.heal:update(c, workspace:GetServerTimeNow())
+	local w = on and 0.49 or 0.6
+	detail.name.Size = UDim2.fromScale(w, 0.42)
+	detail.stats.Size = UDim2.fromScale(w, 0.36)
+end
+
 local function refreshDetail()
 	detail.action = nil
 	if selection and selection.kind == "locked" then
@@ -325,15 +337,17 @@ local function refreshDetail()
 		detail.stats.Text = string.format("Buy <b>%s</b> in the shop to unlock more tower slots.", Theme.escape(up and up.displayName or "Tower Expansion"))
 		setDetailButtons("Buy " .. (up and up.displayName or "Tower Expansion"), "yellow", nil)
 		detail.action = "shop"
+		setDetailHeal(nil)
 		return
 	end
 	local c = selection and findCreature(selection.uid)
 	if not c then
 		selection = nil
-		detail.name.Text = "Pick a creature"
+		detail.name.Text = "Pick a pet"
 		detail.name.TextColor3 = C.Text
-		detail.stats.Text = "Tap a creature on the right, then tap an empty tower slot."
+		detail.stats.Text = "Tap a pet on the right, then tap an empty tower slot."
 		setDetailButtons(nil, nil, nil)
+		setDetailHeal(nil)
 		return
 	end
 	local def = Config.Creatures[c.id]
@@ -343,7 +357,7 @@ local function refreshDetail()
 	local injured = (c.injuredWaves or 0) > 0
 	local where
 	if injured then
-		where = string.format('<font color="#FF8A8A">%s Injured: %d wave%s</font>', Theme.Icons.Injured, c.injuredWaves, c.injuredWaves == 1 and "" or "s")
+		where = HealControls.statusText(c, workspace:GetServerTimeNow())
 	elseif c.slot then
 		where = string.format("On tower slot %d", c.slot)
 	else
@@ -361,6 +375,7 @@ local function refreshDetail()
 		def and def.attack or "",
 		where
 	)
+	setDetailHeal(injured and c or nil)
 	if c.slot then
 		setDetailButtons(nil, nil, "Remove")
 		detail.action = "remove"
@@ -385,7 +400,7 @@ local function onPrimary()
 			Net.fire("PlaceCreature", c.uid, free)
 			Theme.punch(slots[free].button, 1.15, 0.35)
 		else
-			Toasts.notify("warning", "Tower is full! Remove a creature or buy a Tower Expansion.")
+			Toasts.notify("warning", "Tower is full! Remove a pet or buy a Tower Expansion.")
 			Theme.sfx("error")
 		end
 	end
@@ -439,10 +454,10 @@ refresh = function()
 	end
 	emptyState.Visible = Store.creatureCount() == 0
 	if emptyState.Visible then
-		emptyState.Text = "Steal an egg and hatch it to get your first creature! " .. Theme.Icons.Egg
+		emptyState.Text = "Steal an egg and hatch it to get your first pet! " .. Theme.Icons.Egg
 	elseif #inv == 0 then
 		emptyState.Visible = true
-		emptyState.Text = "Everyone is on the tower. Nice!"
+		emptyState.Text = "All your pets are on the tower. Nice!"
 	end
 	refreshDetail()
 end
@@ -472,10 +487,10 @@ local function relayoutRows()
 	invLayout.Padding = UDim.new(0, math.max(6, h * 0.12))
 end
 
-function CreaturesPanel.init()
+function PetsPanel.init()
 	panel, body = Modal.createPanel({
-		name = "Creatures",
-		title = Theme.Icons.Creatures .. " MY CREATURES",
+		name = "Pets",
+		title = Theme.Icons.Pets .. " MY PETS",
 		aspect = 1.6,
 		pcSize = UDim2.fromScale(0.66, 0.72),
 		compactSize = UDim2.fromScale(0.94, 0.85),
@@ -623,16 +638,24 @@ function CreaturesPanel.init()
 		Parent = bar,
 	})
 
+	detail.heal = HealControls.new({
+		Name = "Heal",
+		Position = UDim2.fromScale(0.53, 0.1),
+		Size = UDim2.fromScale(0.45, 0.84),
+		MaxTextSize = 24,
+		Parent = bar,
+	})
+
 	Store.changed:Connect(refresh)
 	refresh()
 
-	Modal.register("Creatures", {
+	Modal.register("Pets", {
 		panel = panel,
 		onOpen = function(args)
 			if type(args) == "table" and args.selectUid then
 				selection = { kind = "creature", uid = args.selectUid }
 			elseif type(args) == "table" and args.selectId then
-				-- newest unplaced creature of this content id (uids are server strings; pick any match)
+				-- newest unplaced pet of this content id (uids are server strings; pick any match)
 				for _, c in Store.inventory() do
 					if c.id == args.selectId and (c.injuredWaves or 0) <= 0 then
 						selection = { kind = "creature", uid = c.uid }
@@ -661,4 +684,27 @@ function CreaturesPanel.init()
 	})
 end
 
-return CreaturesPanel
+-- Live heal countdowns (called by UIMain's 0.2 s ticker; no work while closed).
+function PetsPanel.tick(now: number)
+	if not panel or Modal.current ~= "Pets" then
+		return
+	end
+	for uid, rec in rows do
+		local c = findCreature(uid)
+		if c and Store.healEndsAt(c) then
+			local text = HealControls.statusText(c, now)
+			if rec.info.Text ~= text then
+				rec.info.Text = text
+			end
+		end
+	end
+	if detail.heal and detail.heal.uid then
+		local c = findCreature(detail.heal.uid)
+		detail.heal:update(c, now)
+		if c and Store.healEndsAt(c) then
+			refreshDetail()
+		end
+	end
+end
+
+return PetsPanel

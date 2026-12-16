@@ -28,6 +28,10 @@ local function sanitize(s: any)
 	s.creatures = type(s.creatures) == "table" and s.creatures or {}
 	s.hatching = type(s.hatching) == "table" and s.hatching or {}
 	s.stats = type(s.stats) == "table" and s.stats or {}
+	s.towerHp = tonumber(s.towerHp)
+	s.towerMaxHp = tonumber(s.towerMaxHp)
+	s.towerDestroyed = s.towerDestroyed == true
+	s.plotIndex = tonumber(s.plotIndex)
 	if type(s.carrying) ~= "table" then
 		s.carrying = nil
 	end
@@ -123,6 +127,57 @@ function Store.inventory()
 		local ia, ib = (a.injuredWaves or 0) > 0, (b.injuredWaves or 0) > 0
 		if ia ~= ib then
 			return ib
+		end
+		local na, nb = Store.creatureName(a.id), Store.creatureName(b.id)
+		if na ~= nb then
+			return na < nb
+		end
+		return tostring(a.uid) < tostring(b.uid)
+	end)
+	return list
+end
+
+-- Healing helpers (Config.Heal). healEndsAt is server time (workspace:GetServerTimeNow()).
+function Store.isInjured(c): boolean
+	return type(c) == "table" and (tonumber(c.injuredWaves) or 0) > 0
+end
+
+function Store.healEndsAt(c): number?
+	if type(c) ~= "table" then
+		return nil
+	end
+	return tonumber(c.healEndsAt)
+end
+
+function Store.healCost(c): number
+	local cost = Config.Heal and Config.Heal.CoinCost
+	return (cost and c and cost[c.rarity]) or 0
+end
+
+function Store.healSeconds(c): number
+	local secs = Config.Heal and Config.Heal.Seconds
+	return (secs and c and secs[c.rarity]) or 0
+end
+
+-- Injured pets (incl. ones being healed): healing first (soonest done), then rarity desc, then name.
+function Store.injuredList()
+	local list = {}
+	for _, c in Store.state.creatures do
+		if Store.isInjured(c) then
+			table.insert(list, c)
+		end
+	end
+	table.sort(list, function(a, b)
+		local ha, hb = Store.healEndsAt(a), Store.healEndsAt(b)
+		if (ha ~= nil) ~= (hb ~= nil) then
+			return ha ~= nil
+		end
+		if ha and hb and ha ~= hb then
+			return ha < hb
+		end
+		local ra, rb = Store.rarityRank(a.rarity), Store.rarityRank(b.rarity)
+		if ra ~= rb then
+			return ra > rb
 		end
 		local na, nb = Store.creatureName(a.id), Store.creatureName(b.id)
 		if na ~= nb then

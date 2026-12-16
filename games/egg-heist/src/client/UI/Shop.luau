@@ -1,5 +1,5 @@
--- Shop: modal with Upgrades / Cosmetics tabs. All names, prices and levels come from Config.
--- Sends PurchaseRequest(itemId) and EquipCosmetic(type, id | "").
+-- Shop: modal with Upgrades / Pet Hospital / Cosmetics tabs. All names, prices and levels come from Config.
+-- Sends PurchaseRequest(itemId), EquipCosmetic(type, id | ""), HealPet(uid), HealPetInstant(uid).
 -- Opened by: ShopOpen remote, HUD Shop button, B key. Closed by X, Escape/ButtonB, backdrop.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -10,6 +10,7 @@ local Store = require(script.Parent.Store)
 local Modal = require(script.Parent.Modal)
 local Toasts = require(script.Parent.Toasts)
 local Net = require(script.Parent.Net)
+local HealControls = require(script.Parent.HealControls)
 
 local Shop = {}
 
@@ -22,6 +23,8 @@ local currentTab = "Upgrades"
 local coinLabel
 local upgradeCards = {} -- key -> record
 local cosmeticCards = {} -- id -> record
+local hospital = { rows = {}, page = nil, empty = nil, layout = nil } -- rows: uid -> record
+local TAB_LABELS = { Upgrades = "UPGRADES", Hospital = "PET HOSPITAL", Cosmetics = "COSMETICS" }
 
 ----------------------------------------------------------------------
 -- value formatting for "now -> next" (presentation only; numbers from Config)
@@ -116,7 +119,7 @@ local function buildUpgradeCard(key: string, def, order: number, parent: Instanc
 	})
 	Theme.label({
 		Name = "Name",
-		Text = string.upper(def.displayName or key),
+		Text = string.upper(Theme.petify(def.displayName or key)),
 		Size = UDim2.fromScale(0.92, 0.1),
 		Position = UDim2.fromScale(0.04, 0.25),
 		MaxTextSize = 30,
@@ -124,7 +127,7 @@ local function buildUpgradeCard(key: string, def, order: number, parent: Instanc
 	})
 	Theme.label({
 		Name = "Desc",
-		Text = def.description or "",
+		Text = Theme.petify(def.description or ""),
 		Font = Theme.Fonts.Body,
 		TextColor3 = C.TextDim,
 		Size = UDim2.fromScale(0.9, 0.12),
@@ -362,6 +365,162 @@ local function refreshCosmetic(id: string, def, rec)
 end
 
 ----------------------------------------------------------------------
+-- Pet Hospital: one row per injured / healing pet (same HealControls as the Pets panel)
+----------------------------------------------------------------------
+local function buildHospitalRow(c)
+	local row = Theme.create("Frame", {
+		Name = "Pet_" .. tostring(c.uid),
+		BackgroundColor3 = C.PanelLight,
+		BorderSizePixel = 0,
+		Size = UDim2.new(1, -4, 0, 70),
+		Parent = hospital.page,
+	})
+	Theme.corner(row, 0.18)
+	local stroke = Theme.stroke(row, 3, C.Stroke)
+	Theme.gradient(row, Color3.new(1, 1, 1), Color3.fromRGB(170, 175, 205), 90)
+	local icon = Theme.label({
+		Name = "Icon",
+		Size = UDim2.fromScale(0.1, 0.8),
+		Position = UDim2.fromScale(0.01, 0.1),
+		MaxTextSize = 100,
+		StrokeThickness = 0,
+		Parent = row,
+	})
+	local name = Theme.label({
+		Name = "Name",
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Size = UDim2.fromScale(0.36, 0.42),
+		Position = UDim2.fromScale(0.12, 0.08),
+		MaxTextSize = 28,
+		Parent = row,
+	})
+	local status = Theme.label({
+		Name = "Status",
+		RichText = true,
+		Font = Theme.Fonts.Body,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		Size = UDim2.fromScale(0.36, 0.34),
+		Position = UDim2.fromScale(0.12, 0.56),
+		MaxTextSize = 20,
+		Parent = row,
+	})
+	local controls = HealControls.new({
+		Name = "Heal",
+		Position = UDim2.fromScale(0.5, 0.1),
+		Size = UDim2.fromScale(0.49, 0.86),
+		MaxTextSize = 22,
+		Parent = row,
+	})
+	local rec = { row = row, stroke = stroke, icon = icon, name = name, status = status, controls = controls }
+	hospital.rows[c.uid] = rec
+	return rec
+end
+
+local function refreshHospital(now: number)
+	if not hospital.page then
+		return
+	end
+	local list = Store.injuredList()
+	local seen = {}
+	for order, c in list do
+		seen[c.uid] = true
+		local rec = hospital.rows[c.uid] or buildHospitalRow(c)
+		rec.row.LayoutOrder = order
+		local def = Config.Creatures[c.id]
+		rec.icon.Text = Theme.icon(def and def.family, Theme.Icons.Pets)
+		rec.name.Text = string.format("%s %s", c.rarity or "", Store.creatureName(c.id))
+		rec.name.TextColor3 = Store.rarityColor(c.rarity)
+		rec.stroke.Color = Store.rarityColor(c.rarity)
+		local text = HealControls.statusText(c, now)
+		if rec.status.Text ~= text then
+			rec.status.Text = text
+		end
+		rec.controls:update(c, now)
+	end
+	for uid, rec in hospital.rows do
+		if not seen[uid] then
+			rec.row:Destroy()
+			hospital.rows[uid] = nil
+		end
+	end
+	hospital.empty.Visible = #list == 0 and currentTab == "Hospital"
+	local tab = tabs.Hospital
+	if tab then
+		local label = #list > 0 and string.format("%s (%d)", TAB_LABELS.Hospital, #list) or TAB_LABELS.Hospital
+		local caption = tab.button:FindFirstChild("Caption")
+		if caption and caption.Text ~= label then
+			caption.Text = label
+		end
+	end
+end
+
+local function relayoutHospital()
+	local page = hospital.page
+	if not page then
+		return
+	end
+	local w = page.AbsoluteSize.X - 28
+	if w <= 0 then
+		return
+	end
+	local h = math.max(Theme.layout.compact and 64 or 56, math.floor(w / 7.5))
+	for _, rec in hospital.rows do
+		rec.row.Size = UDim2.new(1, -4, 0, h)
+	end
+end
+
+local function makeHospitalPage()
+	local page = Theme.create("ScrollingFrame", {
+		Name = "HospitalPage",
+		BackgroundColor3 = C.PanelDark,
+		BackgroundTransparency = 0.3,
+		BorderSizePixel = 0,
+		Position = UDim2.fromScale(0, 0.15),
+		Size = UDim2.fromScale(1, 0.85),
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+		ScrollBarThickness = 8,
+		ScrollBarImageColor3 = C.TextDim,
+		Selectable = false,
+		Visible = false,
+		Parent = body,
+	})
+	Theme.corner(page, 0.03)
+	Theme.create("UIPadding", {
+		PaddingLeft = UDim.new(0, 10),
+		PaddingRight = UDim.new(0, 18),
+		PaddingTop = UDim.new(0, 12),
+		PaddingBottom = UDim.new(0, 12),
+		Parent = page,
+	})
+	hospital.layout = Theme.create("UIListLayout", {
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		Padding = UDim.new(0, 10),
+		Parent = page,
+	})
+	hospital.page = page
+	hospital.empty = Theme.label({
+		Name = "Empty",
+		Text = "All your pets are healthy! " .. Theme.Icons.Heal,
+		TextColor3 = C.TextDim,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.55),
+		Size = UDim2.fromScale(0.8, 0.16),
+		MaxTextSize = 36,
+		Visible = false,
+		ZIndex = 3,
+		Parent = body, -- not inside the list page (UIListLayout would move it)
+	})
+	page:GetPropertyChangedSignal("AbsoluteSize"):Connect(relayoutHospital)
+	page.ChildAdded:Connect(function()
+		task.defer(relayoutHospital)
+	end)
+	return page
+end
+
+----------------------------------------------------------------------
 -- pages, tabs, layout
 ----------------------------------------------------------------------
 local function makePage(name: string)
@@ -416,6 +575,9 @@ end
 
 local function selectTab(name: string)
 	currentTab = name
+	if hospital.empty then
+		hospital.empty.Visible = name == "Hospital" and #Store.injuredList() == 0
+	end
 	for n, t in tabs do
 		local on = n == name
 		t.page.Visible = on
@@ -435,6 +597,7 @@ local function refresh()
 	for id, rec in cosmeticCards do
 		refreshCosmetic(id, Config.Cosmetics[id], rec)
 	end
+	refreshHospital(workspace:GetServerTimeNow())
 end
 
 local function focusCard(card: GuiObject?)
@@ -462,27 +625,28 @@ function Shop.init()
 	})
 
 	-- header: tabs (left) + coin balance (right)
-	local tabNames = { "Upgrades", "Cosmetics" }
+	local tabNames = { "Upgrades", "Hospital", "Cosmetics" }
 	for i, name in tabNames do
 		local btn = Theme.labelButton({
 			Name = name .. "Tab",
-			Text = string.upper(name),
+			Text = TAB_LABELS[name] or string.upper(name),
 			Color = "dark",
-			Size = UDim2.fromScale(0.24, 0.11),
-			Position = UDim2.fromScale((i - 1) * 0.26, 0.01),
-			MaxTextSize = 30,
+			Size = UDim2.fromScale(0.205, 0.11),
+			Position = UDim2.fromScale((i - 1) * 0.218, 0.01),
+			MaxTextSize = 28,
 			onClick = function()
 				selectTab(name)
 			end,
 			Parent = body,
 		})
-		tabs[name] = { button = btn, page = makePage(name .. "Page") }
+		local page = name == "Hospital" and makeHospitalPage() or makePage(name .. "Page")
+		tabs[name] = { button = btn, page = page }
 	end
 	local coinBox = Theme.create("Frame", {
 		Name = "Balance",
 		AnchorPoint = Vector2.new(1, 0),
 		Position = UDim2.fromScale(0.93, 0.015),
-		Size = UDim2.fromScale(0.26, 0.1),
+		Size = UDim2.fromScale(0.25, 0.1),
 		BackgroundColor3 = C.PanelDark,
 		Parent = body,
 	})
@@ -542,6 +706,9 @@ function Shop.init()
 		onOpen = function(args)
 			refresh()
 			if type(args) == "table" then
+				if args.tab == "Pet Hospital" then
+					args.tab = "Hospital"
+				end
 				if args.tab and tabs[args.tab] then
 					selectTab(args.tab)
 				end
@@ -555,6 +722,14 @@ function Shop.init()
 			return tabs[currentTab].button
 		end,
 	})
+end
+
+-- Live heal countdowns (UIMain ticker, 0.2 s). Only while the Pet Hospital tab is visible.
+function Shop.tick(now: number)
+	if not panel or Modal.current ~= "Shop" or currentTab ~= "Hospital" then
+		return
+	end
+	refreshHospital(now)
 end
 
 return Shop

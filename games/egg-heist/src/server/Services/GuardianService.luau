@@ -6,7 +6,12 @@
 --   Return (no carrier on the road: AnimState "Walk", GuardianReturnSpeed back to GuardianSpawn,
 --           then snaps to its home CFrame and sleeps)
 -- Contact (distance check every Heartbeat) flings the carrier and drops the egg.
--- Guardians never cross the red line: their target is clamped to the road side.
+-- Guardians never cross the red line: their target is clamped to the road side, and one that
+-- ends up behind it anyway is sent straight home. Home = GuardianSpawn's position + facing
+-- (the spawn sits at the SIDE of the road); chase targets are clamped to the zone's road width
+-- (widened to include the home spot), never to the road centreline.
+-- Speeds / fling forces are read from Config every tick (debug menu can tune them live).
+-- Debug god mode: guardians ignore that player.
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -36,6 +41,15 @@ end
 
 local function flat(v: Vector3): Vector3
 	return Vector3.new(v.X, 0, v.Z)
+end
+
+local function chaseSpeed(g): number
+	local zoneCfg = Config.Zones[g.zoneIndex]
+	return zoneCfg and zoneCfg.guardianSpeed or g.speed
+end
+
+local function ignored(player: Player): boolean
+	return Services.Debug.isGodMode(player)
 end
 
 -- Movement anim that waits for an in-progress Attack pose to finish first.
@@ -73,7 +87,7 @@ local function wake(g)
 	task.delay(WAKE_SECONDS, function()
 		if g.stateToken == token and g.state == "Wake" then
 			g.state = "Chase"
-			g.humanoid.WalkSpeed = g.speed
+			g.humanoid.WalkSpeed = chaseSpeed(g)
 			setAnim(g, "Run")
 		end
 	end)
@@ -91,13 +105,25 @@ local function startReturn(g)
 	setMoveAnim(g, "Walk")
 end
 
--- Keep a guardian's destination on the road side of the red line.
+-- Keep a guardian's destination on the road side of the red line and within the road's width
+-- (measured from the zone ground, widened so the side-of-road home spot is always reachable).
 local function clampToRoad(g, pos: Vector3): Vector3
-	local minZ = Config.World.RedLineZ + g.radius + 1
-	if pos.Z < minZ then
-		return Vector3.new(pos.X, pos.Y, minZ)
+	local x, z = pos.X, pos.Z
+	local ground = g.ground
+	if ground and ground.Parent then
+		local rel = ground.CFrame:PointToObjectSpace(Vector3.new(x, ground.Position.Y, z))
+		local homeRel = ground.CFrame:PointToObjectSpace(g.homePos)
+		local half = math.max(ground.Size.X / 2 - g.radius * 0.5, math.abs(homeRel.X))
+		if math.abs(rel.X) > half then
+			local clamped = ground.CFrame:PointToWorldSpace(Vector3.new(math.clamp(rel.X, -half, half), rel.Y, rel.Z))
+			x, z = clamped.X, clamped.Z
+		end
 	end
-	return pos
+	local minZ = Config.World.RedLineZ + g.radius + 1
+	if z < minZ then
+		z = minZ
+	end
+	return Vector3.new(x, pos.Y, z)
 end
 
 -- Nearest carrier of this zone's eggs that is still on the road.
@@ -105,7 +131,7 @@ local function findTarget(g): Player?
 	local best, bestDist = nil, math.huge
 	for _, player in Services.Egg.getCarriersForZone(g.zoneIndex) do
 		local _, root = MapUtil.getAliveCharacter(player)
-		if root and root.Position.Z >= Config.World.RedLineZ then
+		if root and root.Position.Z >= Config.World.RedLineZ and not ignored(player) then
 			local d = (root.Position - g.root.Position).Magnitude
 			if d < bestDist then
 				best, bestDist = player, d
@@ -155,7 +181,7 @@ local function contactCheck(g)
 	local now = os.clock()
 	for _, player in Services.Egg.getCarriersForZone(g.zoneIndex) do
 		local _, root, hum = MapUtil.getAliveCharacter(player)
-		if root and hum and root.Position.Z >= Config.World.RedLineZ then
+		if root and hum and root.Position.Z >= Config.World.RedLineZ and not ignored(player) then
 			local horiz = flat(root.Position - g.root.Position).Magnitude
 			local vert = math.abs(root.Position.Y - g.root.Position.Y)
 			local last = g.cooldowns[player]
@@ -170,6 +196,12 @@ local function moveTick(g)
 	if not g.model.Parent or not g.root.Parent then
 		return
 	end
+	-- hard safety: a guardian is never allowed into the safe area
+	if g.state ~= "Sleep" and g.root.Position.Z < Config.World.RedLineZ then
+		g.stateToken = {}
+		sleepAtHome(g)
+		return
+	end
 	local target = findTarget(g)
 	if target then
 		if g.state == "Sleep" or g.state == "Return" then
@@ -179,7 +211,7 @@ local function moveTick(g)
 		if g.state == "Chase" then
 			local _, root = MapUtil.getAliveCharacter(target)
 			if root then
-				g.humanoid.WalkSpeed = g.speed
+				g.humanoid.WalkSpeed = chaseSpeed(g)
 				g.humanoid:MoveTo(clampToRoad(g, root.Position))
 			end
 		end
@@ -195,6 +227,7 @@ local function moveTick(g)
 		if dist <= HOME_RADIUS or os.clock() - g.returnStarted > RETURN_TIMEOUT then
 			sleepAtHome(g)
 		else
+			g.humanoid.WalkSpeed = Config.GuardianReturnSpeed
 			g.humanoid:MoveTo(g.homePos)
 		end
 	end
@@ -226,7 +259,10 @@ local function spawnGuardian(zoneIndex: number)
 	hum:SetStateEnabled(Enum.HumanoidStateType.Swimming, false)
 
 	local ground = MapUtil.groundBelow(spawnPart.Position, { spawnPart }) or (spawnPart.Position - Vector3.new(0, spawnPart.Size.Y / 2, 0))
-	MapUtil.placeOnSurface(model, ground, spawnPart.CFrame)
+	-- face where GuardianSpawn faces (flattened, so a tilted marker can't tip the guardian over)
+	local look = flat(spawnPart.CFrame.LookVector)
+	local facing = if look.Magnitude > 1e-3 then CFrame.lookAt(Vector3.zero, look.Unit) else CFrame.identity
+	MapUtil.placeOnSurface(model, ground, facing)
 	root.Anchored = true
 	model.Parent = MapUtil.runtimeFolder("Guardians")
 
@@ -239,7 +275,11 @@ local function spawnGuardian(zoneIndex: number)
 		root = root,
 		home = model:GetPivot(),
 		homePos = root.Position,
-		speed = zoneCfg.guardianSpeed,
+		speed = zoneCfg.guardianSpeed, -- fallback only; chaseSpeed() reads Config live
+		ground = (function()
+			local gp = MapUtil.find(zone, "Ground")
+			return if gp and gp:IsA("BasePart") then gp else nil
+		end)(),
 		radius = math.max(size.X, size.Z) / 2 + 2,
 		height = size.Y,
 		state = "Sleep",
@@ -253,7 +293,7 @@ local function spawnGuardian(zoneIndex: number)
 	setAnim(g, "Sleep")
 end
 
--- Invasion: every guardian goes straight home to sleep.
+-- Invasion / debug reset: every guardian goes straight home to sleep.
 function GuardianService.sendAllHome()
 	for _, g in guardians do
 		g.stateToken = {}

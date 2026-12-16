@@ -134,7 +134,10 @@ onPlace = function(player: Player, padRec)
 	if not eggId or not rarity then
 		return
 	end
-	local duration = (Config.HatchSeconds[rarity] or 30) * Stats.upgradeValue(data, "HatchSpeed")
+	local duration = (Config.HatchSeconds[rarity] or 30)
+		* Stats.upgradeValue(data, "HatchSpeed")
+		* Services.Debug.getMultiplier("HatchTimeMultiplier")
+	duration = math.max(1, duration)
 	data.hatching[key] = {
 		eggId = eggId,
 		rarity = rarity,
@@ -168,30 +171,15 @@ onCollect = function(player: Player, padRec)
 	if not h then
 		return
 	end
-	local count = 0
-	for _ in data.creatures do
-		count += 1
-	end
-	if count >= (Config.MaxCreatures or 60) then
-		notify(player, "warning", "Your creature collection is full!")
-		return
-	end
 	local creatureId = Config.Eggs[h.eggId] and Config.Eggs[h.eggId].hatches
 	if not creatureId or not Config.Creatures[creatureId] then
 		return
 	end
-	local maxHp, damage = Stats.creatureStats(creatureId, h.rarity)
-	local uid = HttpService:GenerateGUID(false)
-	data.creatures[uid] = {
-		uid = uid,
-		id = creatureId,
-		rarity = h.rarity,
-		hp = maxHp,
-		maxHp = maxHp,
-		damage = damage,
-		slot = nil,
-		injuredWaves = 0,
-	}
+	local uid = HatchService.addCreature(player, creatureId, h.rarity)
+	if not uid then
+		notify(player, "warning", "Your pet collection is full!")
+		return
+	end
 	data.hatching[key] = nil
 	padRec.ready = false
 	padRec.serverEndsAt = nil
@@ -200,6 +188,35 @@ onCollect = function(player: Player, padRec)
 	-- Hatch reveal UI announces this; no toast to avoid duplicates.
 	-- notify(player, "success", "You hatched a " .. h.rarity .. " " .. (Config.Creatures[creatureId].displayName or creatureId) .. "!")
 	Services.State.markDirty(player)
+end
+
+-- Adds a new healthy pet to the player's data. Returns its uid, or nil if the collection is full
+-- or the id/rarity is unknown.
+function HatchService.addCreature(player: Player, creatureId: string, rarity: string): string?
+	local data = Services.Data.get(player)
+	if not data or not Config.Creatures[creatureId] or not Config.RarityStatMultiplier[rarity] then
+		return nil
+	end
+	local count = 0
+	for _ in data.creatures do
+		count += 1
+	end
+	if count >= (Config.MaxCreatures or 60) then
+		return nil
+	end
+	local maxHp, damage = Stats.creatureStats(creatureId, rarity)
+	local uid = HttpService:GenerateGUID(false)
+	data.creatures[uid] = {
+		uid = uid,
+		id = creatureId,
+		rarity = rarity,
+		hp = maxHp,
+		maxHp = maxHp,
+		damage = damage,
+		slot = nil,
+		injuredWaves = 0,
+	}
+	return uid
 end
 
 local function tick()
@@ -226,6 +243,43 @@ local function tick()
 			end
 		end
 	end
+end
+
+-- Debug: every egg hatching on the player's pads finishes now. Returns how many.
+function HatchService.finishAll(player: Player): number
+	local plotIndex = Services.Plot.getPlotIndex(player)
+	local plotPads = plotIndex and pads[plotIndex]
+	local data = Services.Data.get(player)
+	if not plotPads or not data then
+		return 0
+	end
+	local n = 0
+	local now = workspace:GetServerTimeNow()
+	for padIndex, padRec in plotPads do
+		local h = data.hatching[tostring(padIndex)]
+		if h and padRec.owner == player and not padRec.ready and padRec.serverEndsAt then
+			h.endsAtUnix = os.time()
+			padRec.serverEndsAt = math.min(padRec.serverEndsAt, now)
+			n += 1
+		end
+	end
+	Services.State.markDirty(player)
+	return n
+end
+
+-- Rebuild every pad of the player's plot from PlayerData (after a debug data reset).
+function HatchService.rerender(player: Player)
+	local plotIndex = Services.Plot.getPlotIndex(player)
+	local plotPads = plotIndex and pads[plotIndex]
+	if not plotPads then
+		return
+	end
+	for _, padRec in plotPads do
+		padRec.serverEndsAt = nil
+		padRec.ready = false
+		render(padRec)
+	end
+	Services.State.markDirty(player)
 end
 
 function HatchService.getServerEndsAt(player: Player, padIndex: number): number?

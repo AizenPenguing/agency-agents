@@ -4,8 +4,13 @@
 --   models are anchored on top of Tower.Slots.Slot<i>, facing the monster path, AnimState "Idle"
 --   unlocked slots (Stats.towerSlots) are shown with Transparency 0, locked ones hidden
 --   damageRandom() is used by MonsterService when monsters hit the wall; 0 HP -> injured.
+--   Tower HP (per plot): Config.Tower.MaxHp, full at the start of every invasion. Monsters at the
+--   wall hit the tower (x Defense) AND a pet. 0 HP -> "Destroyed" for the rest of the invasion,
+--   the owner loses coins once per invasion. Plot attributes TowerHp / TowerMaxHp /
+--   TowerDestroyed are flushed at most every ATTR_FLUSH seconds.
 
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 
 local Config = require(ReplicatedStorage.Shared.Config)
 local Remotes = require(ReplicatedStorage.Shared.Remotes)
@@ -16,6 +21,7 @@ local Stats = require(script.Parent.Parent.Util.Stats)
 local notify = require(script.Parent.Parent.Util.Notify)
 
 local HURT_POSE_SECONDS = 0.35
+local ATTR_FLUSH = 0.2 -- tower HP attributes / state at most 5x per second
 
 local TowerService = {}
 
@@ -23,6 +29,7 @@ local Services
 local placed = {} -- [Player] = { [slotIndex] = { uid, model } }
 local limiter = RateLimiter.new(6, 1)
 local injuredThisWave = {} -- [uid] = true (cleared by InvasionService at wave end)
+local towers = {} -- [plotIndex] = { hp, destroyed, lossTaken, dirty }
 
 local function getSlotPart(plotIndex: number, slot: number): BasePart?
 	local part = MapUtil.find(MapUtil.getPlot(plotIndex), "Tower", "Slots", "Slot" .. slot)
@@ -117,10 +124,10 @@ function TowerService.place(player: Player, uid: string, slot: number): (boolean
 	end
 	local creature = data.creatures[uid]
 	if not creature then
-		return false, "Unknown creature."
+		return false, "Unknown pet."
 	end
 	if creature.injuredWaves > 0 then
-		return false, "That creature is injured and must rest."
+		return false, "That pet is injured and must rest (or heal it)."
 	end
 	if slot > Stats.towerSlots(data) then
 		return false, "That tower slot is locked."
@@ -130,7 +137,7 @@ function TowerService.place(player: Player, uid: string, slot: number): (boolean
 	end
 	local occupant = creatureInSlot(data, slot)
 	if occupant and occupant.uid ~= uid then
-		return false, "That slot is taken - remove its creature first."
+		return false, "That slot is taken - remove its pet first."
 	end
 	if creature.slot then
 		despawnSlot(player, creature.slot)
@@ -181,13 +188,39 @@ end
 local function injure(player: Player, creature)
 	creature.hp = 0
 	creature.injuredWaves = Config.InjuryWaves[creature.rarity] or 1
-	injuredThisWave[creature.uid] = true
+	creature.healEndsAt = nil
+	-- an injury taken during an invasion doesn't count down at the end of that same invasion
+	if Services.Invasion.getPhase() == "Invasion" then
+		injuredThisWave[creature.uid] = true
+	end
 	if creature.slot then
 		despawnSlot(player, creature.slot)
 		creature.slot = nil
 	end
 	local name = Config.Creatures[creature.id] and Config.Creatures[creature.id].displayName or creature.id
-	notify(player, "danger", string.format("%s was injured! It must rest for %d wave(s).", name, creature.injuredWaves))
+	notify(player, "danger", string.format("%s was injured! It must rest for %d invasion(s) - or heal it.", name, creature.injuredWaves))
+end
+
+-- Injure a specific healthy pet (debug menu). Returns false if it can't be injured.
+function TowerService.injure(player: Player, uid: string): boolean
+	local data = Services.Data.get(player)
+	local creature = data and data.creatures[uid]
+	if not creature or creature.injuredWaves > 0 then
+		return false
+	end
+	injure(player, creature)
+	Services.State.markDirty(player)
+	return true
+end
+
+-- Despawn every placed model of the player (data is untouched). Used by the debug data reset.
+function TowerService.clearPlaced(player: Player)
+	local slots = placed[player]
+	if slots then
+		for slot in table.clone(slots) do
+			despawnSlot(player, slot)
+		end
+	end
 end
 
 -- Monster wall hit: `amount` damage (before Defense) to a random healthy placed creature.
@@ -238,6 +271,7 @@ function TowerService.endOfWave(player: Player)
 			if c.injuredWaves <= 0 then
 				c.injuredWaves = 0
 				c.hp = c.maxHp
+				c.healEndsAt = nil -- recovered naturally; a running coin heal is no longer needed
 			end
 		else
 			c.hp = c.maxHp
@@ -248,13 +282,149 @@ function TowerService.endOfWave(player: Player)
 end
 
 ----------------------------------------------------------------------
--- Lifecycle
+-- Tower HP
 ----------------------------------------------------------------------
-local function setupPlot(player: Player, _plotIndex: number)
+local function maxTowerHp(): number
+	return math.max(1, Config.Tower.MaxHp)
+end
+
+local function towerFor(plotIndex: number)
+	local t = towers[plotIndex]
+	if not t then
+		t = { hp = maxTowerHp(), destroyed = false, lossTaken = false, dirty = true }
+		towers[plotIndex] = t
+	end
+	return t
+end
+
+local function flushTowerAttributes()
+	for plotIndex, t in towers do
+		if t.dirty then
+			t.dirty = false
+			local plot = MapUtil.getPlot(plotIndex)
+			if plot then
+				plot:SetAttribute("TowerHp", math.ceil(t.hp))
+				plot:SetAttribute("TowerMaxHp", maxTowerHp())
+				plot:SetAttribute("TowerDestroyed", t.destroyed)
+			end
+			local owner = Services.Plot.getOwner(plotIndex)
+			if owner then
+				Services.State.markDirty(owner)
+			end
+		end
+	end
+end
+
+-- { hp, maxHp, destroyed } of the player's tower (full when they have no plot).
+function TowerService.getTowerState(player: Player)
+	local plotIndex = Services.Plot.getPlotIndex(player)
+	local t = plotIndex and towers[plotIndex]
+	local max = maxTowerHp()
+	if not t then
+		return { hp = max, maxHp = max, destroyed = false }
+	end
+	return { hp = math.ceil(math.min(t.hp, max)), maxHp = max, destroyed = t.destroyed }
+end
+
+local function applyDestroyLoss(player: Player, t)
+	if t.lossTaken then
+		notify(player, "danger", "Your tower fell again!")
+		return
+	end
+	t.lossTaken = true
 	local data = Services.Data.get(player)
 	if not data then
 		return
 	end
+	local cfg = Config.Tower
+	local loss = math.floor(data.coins * cfg.DestroyedCoinLossPercent)
+	loss = math.clamp(loss, cfg.DestroyedCoinLossMin, math.max(cfg.DestroyedCoinLossMin, cfg.DestroyedCoinLossMax))
+	loss = math.max(0, math.min(loss, data.coins))
+	data.coins -= loss
+	if loss > 0 then
+		notify(player, "danger", string.format("Your tower fell! You lost %d coins.", loss))
+	else
+		notify(player, "danger", "Your tower fell!")
+	end
+	Services.State.markDirty(player)
+end
+
+-- Damage the player's tower. `raw` skips the Defense multiplier (debug). Returns true if this
+-- hit destroyed it.
+function TowerService.damageTower(player: Player, amount: number, raw: boolean?): boolean
+	local plotIndex = Services.Plot.getPlotIndex(player)
+	local data = Services.Data.get(player)
+	if not plotIndex or not data or type(amount) ~= "number" or amount ~= amount or amount <= 0 then
+		return false
+	end
+	local t = towerFor(plotIndex)
+	if t.destroyed then
+		return false
+	end
+	local dmg = if raw then amount else amount * Stats.upgradeValue(data, "Defense")
+	t.hp = math.max(0, math.min(t.hp, maxTowerHp()) - dmg)
+	t.dirty = true
+	if t.hp <= 0 then
+		t.destroyed = true
+		applyDestroyLoss(player, t)
+		return true
+	end
+	return false
+end
+
+-- Full HP, not destroyed. `newInvasion` also re-arms the once-per-invasion coin loss.
+function TowerService.repairTower(plotIndex: number, newInvasion: boolean?)
+	local t = towerFor(plotIndex)
+	t.hp = maxTowerHp()
+	t.destroyed = false
+	if newInvasion then
+		t.lossTaken = false
+	end
+	t.dirty = true
+end
+
+function TowerService.repairAll(newInvasion: boolean?)
+	for plotIndex in Services.Plot.getOwners() do
+		TowerService.repairTower(plotIndex, newInvasion)
+	end
+end
+
+-- Config.Tower.MaxHp changed at runtime (debug): outside invasions towers are refilled,
+-- during one the current HP is only clamped.
+function TowerService.onMaxHpChanged()
+	local invasion = Services.Invasion.getPhase() == "Invasion"
+	for _, t in towers do
+		if not invasion and not t.destroyed then
+			t.hp = maxTowerHp()
+		else
+			t.hp = math.min(t.hp, maxTowerHp())
+		end
+		t.dirty = true
+	end
+end
+
+-- One monster hit at the wall: damages the tower (unless destroyed) and a random pet.
+function TowerService.monsterHit(player: Player, amount: number)
+	if Services.Debug.isGodMode(player) then
+		return
+	end
+	amount *= Services.Debug.getMultiplier("MonsterDamageMultiplier")
+	if amount <= 0 then
+		return
+	end
+	TowerService.damageTower(player, amount)
+	TowerService.damageRandom(player, amount)
+end
+
+----------------------------------------------------------------------
+-- Lifecycle
+----------------------------------------------------------------------
+local function setupPlot(player: Player, plotIndex: number)
+	local data = Services.Data.get(player)
+	if not data then
+		return
+	end
+	TowerService.repairTower(plotIndex, true)
 	TowerService.refreshSlots(player)
 	local unlocked = Stats.towerSlots(data)
 	local used = {}
@@ -278,6 +448,13 @@ local function teardownPlot(player: Player, plotIndex: number)
 		end
 	end
 	placed[player] = nil
+	towers[plotIndex] = nil
+	local plot = MapUtil.getPlot(plotIndex)
+	if plot then
+		plot:SetAttribute("TowerHp", nil)
+		plot:SetAttribute("TowerMaxHp", nil)
+		plot:SetAttribute("TowerDestroyed", nil)
+	end
 	for i = 1, Config.TowerSlots.Max do
 		local part = getSlotPart(plotIndex, i)
 		if part then
@@ -298,6 +475,15 @@ function TowerService.start()
 	Services.Plot.PlotAssigned:Connect(setupPlot)
 	Services.Plot.PlotReleased:Connect(teardownPlot)
 
+	local acc = 0
+	RunService.Heartbeat:Connect(function(dt)
+		acc += dt
+		if acc >= ATTR_FLUSH then
+			acc = 0
+			flushTowerAttributes()
+		end
+	end)
+
 	Remotes.get("PlaceCreature").OnServerEvent:Connect(function(player, uid, slot)
 		if not limiter:check(player) then
 			return
@@ -317,7 +503,6 @@ function TowerService.start()
 		end
 		TowerService.remove(player, slot)
 	end)
-
 end
 
 return TowerService

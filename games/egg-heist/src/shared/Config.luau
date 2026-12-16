@@ -175,17 +175,17 @@ Config.Upgrades = {
 	},
 	Defense = {
 		displayName = "Fortified Tower",
-		description = "Your creatures take less damage.",
+		description = "Your tower and pets take less damage.",
 		levels = { { cost = 75, value = 0.9 }, { cost = 250, value = 0.8 }, { cost = 700, value = 0.7 }, { cost = 1800, value = 0.6 }, { cost = 4000, value = 0.5 } },
 	},
 	Damage = {
 		displayName = "Monster Masher",
-		description = "You and your creatures deal more damage.",
+		description = "You and your pets deal more damage.",
 		levels = { { cost = 75, value = 1.15 }, { cost = 250, value = 1.35 }, { cost = 700, value = 1.6 }, { cost = 1800, value = 2.0 }, { cost = 4000, value = 2.6 } },
 	},
 	TowerSlots = {
 		displayName = "Tower Expansion",
-		description = "One more creature spot on your tower.",
+		description = "One more pet spot on your tower.",
 		levels = { { cost = 300, value = 4 }, { cost = 900, value = 5 }, { cost = 2200, value = 6 }, { cost = 5000, value = 7 }, { cost = 10000, value = 8 } },
 	},
 	HatchSpeed = {

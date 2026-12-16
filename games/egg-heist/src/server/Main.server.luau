@@ -26,6 +26,7 @@ local ServicesFolder = script.Parent.Services
 -- Order matters for start(): Data starts LAST so every PlayerLoaded listener is connected first.
 local ORDER = {
 	{ "State", "StateService" },
+	{ "Debug", "DebugService" }, -- early: snapshots Config at init (ResetValues) before anything tunes it
 	{ "Plot", "PlotService" },
 	{ "Player", "PlayerService" },
 	{ "Cosmetic", "CosmeticService" },
@@ -38,6 +39,8 @@ local ORDER = {
 	{ "Invasion", "InvasionService" },
 	{ "Combat", "CombatService" },
 	{ "Shop", "ShopService" },
+	{ "Heal", "HealService" },
+	{ "Monetization", "MonetizationService" },
 	{ "Data", "DataService" },
 }
 

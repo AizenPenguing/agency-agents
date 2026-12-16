@@ -2,7 +2,9 @@
 -- MonsterService: invading monsters for one plot each.
 --   spawn at MonsterPath.Node1, walk node to node (Humanoid:MoveTo + MoveToFinished, with a
 --   polling/timeout fallback) to the last node at Wall.HitZone, then pulse AnimState "Attack"
---   every Config.Waves.WallAttackInterval and damage a random placed creature.
+--   every Config.Waves.WallAttackInterval and hit the tower + a random placed pet
+--   (TowerService.monsterHit; debug god mode / damage multiplier are applied there).
+--   Debug multipliers MonsterHpMultiplier / MonsterSpeedMultiplier apply at spawn.
 --   hp is tracked on the record; Humanoid.Health mirrors it but never reaches 0 (keeps Motor6Ds
 --   intact for the "Dead" animation). Death: AnimState "Dead", reward, destroy after DEATH_LINGER.
 --   retreatAll(): survivors walk back to Node1 and vanish (no rewards while retreating).
@@ -101,7 +103,7 @@ local function wallLoop(rec)
 		rec.model:SetAttribute("AnimState", "Attack")
 		local owner = rec.owner
 		if owner and Services.Plot.getOwner(rec.plotIndex) == owner then
-			Services.Tower.damageRandom(owner, rec.cfg.damage)
+			Services.Tower.monsterHit(owner, rec.cfg.damage)
 		end
 		task.wait(ATTACK_POSE_SECONDS)
 		if alive(rec) and rec.state == "Wall" then
@@ -142,9 +144,11 @@ function MonsterService.spawn(monsterId: string, plotIndex: number, owner: Playe
 		return nil
 	end
 	model.Name = "Monster_" .. monsterId
-	hum.MaxHealth = cfg.hp
-	hum.Health = cfg.hp
-	hum.WalkSpeed = cfg.speed
+	local hp = math.max(1, math.floor(cfg.hp * Services.Debug.getMultiplier("MonsterHpMultiplier") + 0.5))
+	local speed = math.max(1, cfg.speed * Services.Debug.getMultiplier("MonsterSpeedMultiplier"))
+	hum.MaxHealth = hp
+	hum.Health = hp
+	hum.WalkSpeed = speed
 	hum.BreakJointsOnDeath = false
 	hum.RequiresNeck = false
 	hum.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOn
@@ -172,8 +176,9 @@ function MonsterService.spawn(monsterId: string, plotIndex: number, owner: Playe
 		root = root,
 		plotIndex = plotIndex,
 		owner = owner,
-		hp = cfg.hp,
-		maxHp = cfg.hp,
+		hp = hp,
+		maxHp = hp,
+		speed = speed,
 		state = "Walk",
 		nodes = nodes,
 		nodeIndex = 1,
@@ -193,6 +198,11 @@ function MonsterService.getForPlot(plotIndex: number)
 		end
 	end
 	return list
+end
+
+-- Monsters on a plot that are still walking / attacking (spawn cap).
+function MonsterService.countForPlot(plotIndex: number): number
+	return #MonsterService.getForPlot(plotIndex)
 end
 
 function MonsterService.isAlive(rec): boolean
@@ -247,7 +257,7 @@ end
 local function retreat(rec)
 	rec.state = "Retreat"
 	rec.model:SetAttribute("AnimState", moveAnim(rec))
-	rec.humanoid.WalkSpeed = math.max(rec.cfg.speed, 10)
+	rec.humanoid.WalkSpeed = math.max(rec.speed or rec.cfg.speed, 10)
 	local t0 = os.clock()
 	for i = math.min(rec.nodeIndex, #rec.nodes) - 1, 1, -1 do
 		if not alive(rec) or rec.state ~= "Retreat" or os.clock() - t0 > RETREAT_TIMEOUT then
@@ -268,6 +278,21 @@ function MonsterService.retreatAll()
 			task.spawn(retreat, rec)
 		end
 	end
+end
+
+-- Debug: kill every active monster on a plot at once (no coin rewards).
+function MonsterService.killAllOnPlot(plotIndex: number): number
+	local n = 0
+	for _, rec in MonsterService.getForPlot(plotIndex) do
+		rec.state = "Dead"
+		rec.humanoid:MoveTo(rec.root.Position)
+		rec.root.Anchored = true
+		rec.humanoid.Health = 1
+		rec.model:SetAttribute("AnimState", "Dead")
+		destroyLater(rec, DEATH_LINGER)
+		n += 1
+	end
+	return n
 end
 
 -- Remove every monster of a plot immediately (owner left).
